@@ -1,0 +1,55 @@
+# ── Google Test ────────────────────────────────────────────────────────────────
+find_package(GTest QUIET)
+if(NOT GTest_FOUND)
+    message(STATUS "GTest not installed — fetching via FetchContent")
+    include(FetchContent)
+    FetchContent_Declare(
+        googletest
+        GIT_REPOSITORY https://github.com/google/googletest.git
+        GIT_TAG        v1.14.0
+        GIT_SHALLOW    TRUE
+    )
+    # Do not install GTest alongside the project
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(googletest)
+endif()
+
+# ── Unit tests ─────────────────────────────────────────────────────────────────
+add_executable(tbon_unit_tests
+    unit/test_metrics.cpp
+    unit/test_aggregator.cpp
+    unit/test_config.cpp
+    unit/test_packet.cpp
+)
+
+target_link_libraries(tbon_unit_tests
+    PRIVATE
+        tbon_common
+        GTest::gtest_main
+)
+
+target_compile_options(tbon_unit_tests PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra>
+)
+
+# ── Integration tests ──────────────────────────────────────────────────────────
+add_executable(tbon_integration_tests
+    integration/test_pipeline.cpp
+    integration/test_tcp_roundtrip.cpp
+)
+
+target_link_libraries(tbon_integration_tests
+    PRIVATE
+        tbon_common
+        GTest::gtest_main
+)
+
+# ── Test discovery ─────────────────────────────────────────────────────────────
+include(GoogleTest)
+gtest_discover_tests(tbon_unit_tests
+    PROPERTIES LABELS "unit"
+)
+gtest_discover_tests(tbon_integration_tests
+    PROPERTIES LABELS "integration"
+    DISCOVERY_TIMEOUT 30
+)

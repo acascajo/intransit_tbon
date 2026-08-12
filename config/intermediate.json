@@ -1,0 +1,14 @@
+{
+  "node_id": "intermediate-01",
+  "listen_port": 9000,
+  "parent_host": "192.168.1.1",
+  "parent_port": 9000,
+  "net_iface": "eth0",
+  "sample_interval_ms": 1000,
+  "expected_children": 4,
+  "window_timeout_ms": 2000,
+  "report_interval_s": 30,
+  "theta_warning": 0.5,
+  "theta_alert": 0.8,
+  "model_path": "models/eif.onnx"
+}

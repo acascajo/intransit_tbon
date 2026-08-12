@@ -1,0 +1,8 @@
+{
+  "node_id": "root",
+  "listen_port": 9000,
+  "net_iface": "eth0",
+  "report_interval_s": 30,
+  "alert_log_path": "logs/alerts.jsonl",
+  "model_path": "models/eif.onnx"
+}
