@@ -11,9 +11,15 @@ namespace tbon {
 //etiquetas de clasificación de anomalías
 
 namespace classification {
-inline constexpr const char* kNormal  = "NORMAL";   
+inline constexpr const char* kNormal  = "NORMAL";
 inline constexpr const char* kWarning = "WARNING";  // score >= theta_warning
 inline constexpr const char* kAlert   = "ALERT";    // score >= theta_alert
+
+enum class Label { NORMAL, WARNING, ALERT };
+
+const char* to_string(Label label);
+
+std::optional<Label> from_string(std::string_view text);
 
 bool is_valid(std::string_view label);
 

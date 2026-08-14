@@ -1,7 +1,10 @@
 #pragma once
 #include <tbon/data/Packet.hpp>
 #include <tbon/util/Config.hpp>
+#include <cstdint>
 #include <string>
+#include <optional>
+#include <vector>
 
 #ifdef TBON_WITH_ONNX
 #include <onnxruntime_cxx_api.h>
@@ -9,11 +12,11 @@
 
 namespace tbon {
 
-enum class Classification { NORMAL, WARNING, ALERT };
-
 struct InferenceResult {
-    double         score;
-    Classification label;
+    double score;
+    // The label and its wire form live together in tbon::classification, so the
+    // root node can read back what the intermediate node wrote.
+    classification::Label label;
 };
 
 // Valida → normaliza → deriva funciones → ejecuta el modelo EIF ONNX  → umbrales.

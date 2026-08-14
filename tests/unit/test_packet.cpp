@@ -41,7 +41,7 @@ json valid_summary_json() {
     };
 }
 
--std::vector<uint8_t> sample_payload(std::size_t n) {
+std::vector<uint8_t> sample_payload(std::size_t n) {
     std::vector<uint8_t> v;
     v.reserve(n);
     uint32_t state = 0x12345678u;
@@ -177,6 +177,30 @@ TEST(Classification, AcceptsExactlyTheThreeLabels) {
     EXPECT_FALSE(classification::is_valid(""));
     EXPECT_FALSE(classification::is_valid("normal"));   // case sensitive
     EXPECT_FALSE(classification::is_valid("CRITICAL"));
+}
+
+TEST(Classification, EnumAndWireFormAgree) {
+    using classification::Label;
+
+    EXPECT_STREQ(classification::to_string(Label::NORMAL),  classification::kNormal);
+    EXPECT_STREQ(classification::to_string(Label::WARNING), classification::kWarning);
+    EXPECT_STREQ(classification::to_string(Label::ALERT),   classification::kAlert);
+}
+
+TEST(Classification, RoundTripsBetweenEnumAndString) {
+    using classification::Label;
+
+    for (const Label label : {Label::NORMAL, Label::WARNING, Label::ALERT}) {
+        const auto parsed = classification::from_string(classification::to_string(label));
+        ASSERT_TRUE(parsed.has_value());
+        EXPECT_EQ(*parsed, label);
+    }
+}
+
+TEST(Classification, FromStringRejectsUnknownLabels) {
+    EXPECT_FALSE(classification::from_string("").has_value());
+    EXPECT_FALSE(classification::from_string("normal").has_value()); 
+    EXPECT_FALSE(classification::from_string("CRITICAL").has_value());
 }
 
 // LeafPacket

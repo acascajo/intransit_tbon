@@ -12,7 +12,8 @@ struct Config {
     uint16_t    listen_port      = 9000;
     std::string node_id;
 
-    std::string net_iface        = "eth0";
+
+    std::string net_iface;
     std::chrono::milliseconds sample_interval{1000};
 
     int         expected_children  = 0;   

@@ -32,7 +32,7 @@ bool net_counters(std::string_view proc_net_dev, std::string_view iface, NetCoun
 class ProcMetricsSource final : public IMetricsSource {
 public:
 
-    explicit ProcMetricsSource(std::string net_iface = "eth0",
+    explicit ProcMetricsSource(std::string net_iface = "",
                                std::string proc_root = "/proc");
 
     bool read(MetricSample& out) override;

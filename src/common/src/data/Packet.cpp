@@ -9,10 +9,6 @@ namespace {
 
 using nlohmann::json;
 
-// ── Error plumbing ────────────────────────────────────────────────────────────
-// Mirrors ProcMetricsSource: failures are values, never exceptions, and every
-// rejection carries a reason the caller can log before discarding the packet.
-
 bool set_err(std::string* error, std::string msg) {
     if (error) *error = std::move(msg);
     return false;
@@ -22,9 +18,6 @@ std::string quoted(const char* key) {
     return "'" + std::string(key) + "'";
 }
 
-// ── Field accessors ───────────────────────────────────────────────────────────
-// json::at() throws on a missing key and get<T>() throws on a type mismatch, so
-// every field goes through find() plus an explicit type test instead.
 
 const json* field(const json& j, const char* key, std::string* error) {
     const auto it = j.find(key);
@@ -55,7 +48,6 @@ bool want_double(const json& j, const char* key, double& out, std::string* error
     return true;
 }
 
-// Metric fields are normalised upstream; anything outside [0, 1] is corruption.
 bool want_unit(const json& j, const char* key, double& out, std::string* error) {
     double d = 0.0;
     if (!want_double(j, key, d, error)) return false;
@@ -87,7 +79,6 @@ bool want_nonneg_i64(const json& j, const char* key, long long& out, std::string
     return true;
 }
 
-// mean/max/min of one metric, including the invariants that tie them together.
 bool want_stats(const json& j,
                 const char* k_mean, const char* k_max, const char* k_min,
                 double& mean, double& mx, double& mn,
@@ -99,7 +90,7 @@ bool want_stats(const json& j,
     if (mn > mx) {
         return set_err(error, "inconsistent stats: " + quoted(k_min) + " > " + quoted(k_max));
     }
-    constexpr double kEps = 1e-9;   // absorbs round-trip representation error
+    constexpr double kEps = 1e-9;   
     if (mean < mn - kEps || mean > mx + kEps) {
         return set_err(error, "inconsistent stats: " + quoted(k_mean) + " outside [" +
                               quoted(k_min) + ", " + quoted(k_max) + "]");
@@ -112,21 +103,17 @@ bool want_object(const json& j, std::string* error) {
     return true;
 }
 
-// Parses text without throwing: in non-throwing mode json::parse marks the
-// result as discarded instead of raising.
 bool parse_text(std::string_view text, json& out, std::string* error) {
     out = json::parse(text.begin(), text.end(), nullptr, /*allow_exceptions=*/false);
     if (out.is_discarded()) return set_err(error, "malformed JSON");
     return true;
 }
 
-// dump() throws on invalid UTF-8 inside a string; `replace` keeps serialisation
-// total, so a bad node_id can never take a node down mid-send.
+
 std::string dump_compact(const json& j) {
     return j.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
-// ── Hex helpers for the checksum field ────────────────────────────────────────
 
 std::string to_hex8(uint32_t v) {
     static constexpr char kHex[] = "0123456789abcdef";
@@ -153,7 +140,6 @@ bool from_hex8(std::string_view s, uint32_t& out) {
     return true;
 }
 
-// ── base64 tables ─────────────────────────────────────────────────────────────
 
 constexpr char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -166,21 +152,36 @@ int b64_value(char c) {
     return -1;
 }
 
-constexpr int kPad = -2;   // marks an '=' slot inside a quantum
+constexpr int kPad = -2;   
 
 } // namespace
 
-// ── classification ────────────────────────────────────────────────────────────
 
-bool classification::is_valid(std::string_view label) {
-    return label == kNormal || label == kWarning || label == kAlert;
+
+const char* classification::to_string(Label label) {
+    switch (label) {
+        case Label::NORMAL:  return kNormal;
+        case Label::WARNING: return kWarning;
+        case Label::ALERT:   return kAlert;
+    }
+    return kNormal;   l
 }
 
-// ── codec ─────────────────────────────────────────────────────────────────────
+std::optional<classification::Label> classification::from_string(std::string_view text) {
+    if (text == kNormal)  return Label::NORMAL;
+    if (text == kWarning) return Label::WARNING;
+    if (text == kAlert)   return Label::ALERT;
+    return std::nullopt;
+}
+
+bool classification::is_valid(std::string_view label) {
+    return from_string(label).has_value();
+}
+
 
 std::string codec::base64_encode(const uint8_t* data, std::size_t len) {
     std::string out;
-    out.resize((len + 2) / 3 * 4);   // exact size: no reallocation while encoding
+    out.resize((len + 2) / 3 * 4);   
 
     std::size_t o = 0, i = 0;
     for (; i + 3 <= len; i += 3) {
@@ -228,7 +229,7 @@ bool codec::base64_decode(std::string_view text, std::vector<uint8_t>& out) {
         for (int k = 0; k < 4; ++k) {
             const char c = text[i + k];
             if (c == '=') {
-                // Padding is only legal in the final quantum, positions 2 and 3.
+                
                 if (!last || k < 2) return false;
                 v[k] = kPad;
             } else {
@@ -236,7 +237,7 @@ bool codec::base64_decode(std::string_view text, std::vector<uint8_t>& out) {
                 if (v[k] < 0) return false;
             }
         }
-        if (v[2] == kPad && v[3] != kPad) return false;   // "AB=C" is not valid
+        if (v[2] == kPad && v[3] != kPad) return false;  
 
         const uint32_t triple =
             (static_cast<uint32_t>(v[0]) << 18) |
@@ -252,7 +253,6 @@ bool codec::base64_decode(std::string_view text, std::vector<uint8_t>& out) {
 }
 
 uint32_t codec::crc32(const uint8_t* data, std::size_t len) {
-    // Built once on first use; static local initialisation is thread-safe.
     static const std::array<uint32_t, 256> table = [] {
         std::array<uint32_t, 256> t{};
         for (uint32_t i = 0; i < 256; ++i) {
@@ -276,7 +276,7 @@ uint32_t codec::crc32(const std::vector<uint8_t>& bytes) {
     return crc32(bytes.data(), bytes.size());
 }
 
-// ── LeafPacket ────────────────────────────────────────────────────────────────
+// LeafPacket 
 
 json LeafPacket::to_json() const {
     return json{
@@ -318,7 +318,7 @@ std::optional<LeafPacket> LeafPacket::from_string(std::string_view text, std::st
     return from_json(j, error);
 }
 
-// ── SummaryPacket ─────────────────────────────────────────────────────────────
+// SummaryPacket 
 
 json SummaryPacket::to_json() const {
     return json{
@@ -404,7 +404,7 @@ std::optional<SummaryPacket> SummaryPacket::from_string(std::string_view text,
     return from_json(j, error);
 }
 
-// ── ModelPacket ───────────────────────────────────────────────────────────────
+// ModelPacket 
 
 void ModelPacket::seal() {
     crc = codec::crc32(onnx_bytes);

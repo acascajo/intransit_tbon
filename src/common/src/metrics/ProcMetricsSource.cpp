@@ -14,14 +14,10 @@ namespace {
 
 constexpr std::size_t kChunk = 4096;
 
-// /proc/stat exposes at most these fields on the aggregate line:
-//   user nice system idle iowait irq softirq steal [guest guest_nice]
-// guest/guest_nice are already counted inside user/nice, so they are skipped to
-// avoid double accounting.
-constexpr int kCpuFields    = 8;
-constexpr int kCpuMinFields = 4;   // pre-2.6 kernels stop at "idle"
 
-// Receive "bytes" is the 1st column after the colon, transmit "bytes" the 9th.
+constexpr int kCpuFields    = 8;
+constexpr int kCpuMinFields = 4;   
+
 constexpr int kNetFields  = 9;
 constexpr int kNetTxIndex = 8;
 
@@ -34,8 +30,7 @@ inline bool skip_blanks(std::string_view sv, std::size_t& pos) {
     return pos < sv.size();
 }
 
-// Next whitespace-delimited non-negative integer. from_chars keeps this
-// allocation-free, unlike an istringstream.
+
 bool next_int(std::string_view sv, std::size_t& pos, long long& value) {
     if (!skip_blanks(sv, pos)) return false;
     const auto res = std::from_chars(sv.data() + pos, sv.data() + sv.size(), value);
@@ -44,7 +39,6 @@ bool next_int(std::string_view sv, std::size_t& pos, long long& value) {
     return true;
 }
 
-// Next '\n'-delimited line, newline excluded.
 bool next_line(std::string_view sv, std::size_t& pos, std::string_view& line) {
     if (pos >= sv.size()) return false;
     const std::size_t nl = sv.find('\n', pos);
@@ -77,15 +71,12 @@ long long steady_clock_ms() {
 
 } // namespace
 
-// ── Parsers ───────────────────────────────────────────────────────────────────
 
 bool proc_parse::cpu_times(std::string_view proc_stat, CpuTimes& out) {
     std::size_t pos = 0;
     std::string_view line;
     if (!next_line(proc_stat, pos, line)) return false;
 
-    // The aggregate line is the first one and is named exactly "cpu";
-    // "cpu0", "cpu1", … are the per-core breakdowns.
     if (line.size() < 3 || line.compare(0, 3, "cpu") != 0) return false;
     std::size_t p = 3;
     if (p < line.size() && line[p] != ' ' && line[p] != '\t') return false;
@@ -100,13 +91,12 @@ bool proc_parse::cpu_times(std::string_view proc_stat, CpuTimes& out) {
     for (int i = 0; i < n; ++i) total += fields[i];
     if (total <= 0) return false;
 
-    out.idle  = fields[3] + (n > 4 ? fields[4] : 0);   // idle + iowait
+    out.idle  = fields[3] + (n > 4 ? fields[4] : 0);   
     out.total = total;
     return true;
 }
 
 bool proc_parse::mem_usage(std::string_view proc_meminfo, double& fraction) {
-    // All values are in kB; the unit cancels out in the ratio.
     long long total = -1, available = -1, mem_free = -1, buffers = -1, cached = -1;
 
     std::size_t pos = 0;
@@ -126,7 +116,6 @@ bool proc_parse::mem_usage(std::string_view proc_meminfo, double& fraction) {
         else if (key == "Buffers")      buffers   = v;
         else if (key == "Cached")       cached    = v;
 
-        // MemAvailable sits in the first three lines: stop as soon as it is known.
         if (total >= 0 && available >= 0) break;
     }
 
@@ -150,7 +139,6 @@ bool proc_parse::net_counters(std::string_view proc_net_dev,
     NetCounters acc;
     bool found = false;
 
-    // The two header rows carry no colon, so the "<name>:" test skips them.
     std::size_t pos = 0;
     std::string_view line;
     while (next_line(proc_net_dev, pos, line)) {
@@ -160,7 +148,7 @@ bool proc_parse::net_counters(std::string_view proc_net_dev,
         const std::string_view name = trim(line.substr(0, colon));
         if (name.empty()) continue;
         if (aggregate) {
-            if (name == "lo") continue;   // loopback is not consumed bandwidth
+            if (name == "lo") continue;   
         } else if (name != iface) {
             continue;
         }
@@ -170,7 +158,7 @@ bool proc_parse::net_counters(std::string_view proc_net_dev,
         int n = 0;
         long long v = 0;
         while (n < kNetFields && next_int(line, p, v)) fields[n++] = v;
-        if (n < kNetFields) continue;   // malformed row
+        if (n < kNetFields) continue;   
 
         acc.rx_bytes += fields[0];
         acc.tx_bytes += fields[kNetTxIndex];
@@ -183,13 +171,12 @@ bool proc_parse::net_counters(std::string_view proc_net_dev,
     return true;
 }
 
-// ── ProcMetricsSource ─────────────────────────────────────────────────────────
+// ProcMetricsSource 
 
 ProcMetricsSource::ProcMetricsSource(std::string net_iface, std::string proc_root)
     : iface_(std::move(net_iface)), clock_(&steady_clock_ms) {
     while (proc_root.size() > 1 && proc_root.back() == '/') proc_root.pop_back();
 
-    // Paths are built once: read() runs on every sampling tick.
     stat_path_    = proc_root + "/stat";
     meminfo_path_ = proc_root + "/meminfo";
     netdev_path_  = proc_root + "/net/dev";
@@ -207,8 +194,7 @@ void ProcMetricsSource::reset() noexcept {
 }
 
 bool ProcMetricsSource::fail(std::string msg) {
-    // Keep the first cause of the current read(); later ones are consequences.
-    // A pending priming notice is only a placeholder, so a real error replaces it.
+   
     if (last_error_.empty() || error_is_priming_) {
         last_error_       = std::move(msg);
         error_is_priming_ = false;
@@ -240,7 +226,7 @@ bool ProcMetricsSource::slurp(const std::string& path) {
             buf_.append(chunk, static_cast<std::size_t>(n));
             continue;
         }
-        if (n == 0) break;              // /proc files are not sized: read until EOF
+        if (n == 0) break;             
         if (errno == EINTR) continue;
         err = errno;
         break;
@@ -282,7 +268,6 @@ bool ProcMetricsSource::read_cpu(double& cpu_fraction) {
 }
 
 bool ProcMetricsSource::read_mem(double& mem_fraction) {
-    // Stateless: /proc/meminfo already reports an instantaneous value.
     if (!slurp(meminfo_path_)) return false;
 
     double fraction = 0.0;
@@ -333,9 +318,6 @@ bool ProcMetricsSource::read(MetricSample& out) {
 
     double cpu = 0.0, mem = 0.0, rx = 0.0, tx = 0.0;
 
-    // Deliberately not short-circuited: every counter must be refreshed even
-    // when a sibling read fails, otherwise the next delta would span two
-    // sampling intervals and report a bogus rate.
     const bool mem_ok = read_mem(mem);
     const bool cpu_ok = read_cpu(cpu);
     const bool net_ok = read_net(rx, tx);
