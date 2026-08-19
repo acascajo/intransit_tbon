@@ -19,6 +19,7 @@ add_executable(tbon_unit_tests
     unit/test_metrics.cpp
     unit/test_aggregator.cpp
     unit/test_config.cpp
+    unit/test_framing.cpp
     unit/test_packet.cpp
 )
 
@@ -42,6 +43,10 @@ target_link_libraries(tbon_integration_tests
     PRIVATE
         tbon_common
         GTest::gtest_main
+)
+
+target_compile_options(tbon_integration_tests PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra>
 )
 
 # ── Test discovery ─────────────────────────────────────────────────────────────

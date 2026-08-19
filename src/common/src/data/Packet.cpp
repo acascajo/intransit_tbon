@@ -164,7 +164,7 @@ const char* classification::to_string(Label label) {
         case Label::WARNING: return kWarning;
         case Label::ALERT:   return kAlert;
     }
-    return kNormal;   l
+    return kNormal;
 }
 
 std::optional<classification::Label> classification::from_string(std::string_view text) {

@@ -102,6 +102,7 @@ enum class MsgType : uint8_t {
     SUMMARY      = 2,
     ALERT        = 3,
     MODEL_UPDATE = 4,
+    HELLO        = 5,
 };
 
 } // namespace tbon
