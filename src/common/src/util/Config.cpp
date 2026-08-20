@@ -20,6 +20,7 @@ constexpr const char* kParentHost        = "parent_host";
 constexpr const char* kParentPort        = "parent_port";
 constexpr const char* kListenPort        = "listen_port";
 constexpr const char* kNetIface          = "net_iface";
+constexpr const char* kNetMaxBps         = "net_max_bps";
 constexpr const char* kSampleIntervalMs  = "sample_interval_ms";
 constexpr const char* kExpectedChildren  = "expected_children";
 constexpr const char* kWindowTimeoutMs   = "window_timeout_ms";
@@ -42,6 +43,7 @@ constexpr const char* kLogMaxFiles       = "log_max_files";
 constexpr const char* kLogConsole        = "log_console";
 
 constexpr std::size_t kMaxNodeIdLen      = 64;
+constexpr long long   kMaxNetMaxBps      = 1000000LL * 1000000;  // 1 Tbit/s
 constexpr long long   kMaxIntervalMs     = 3600LL * 1000;      
 constexpr long long   kMaxReportS        = 24LL * 3600;        
 constexpr long long   kMinMaxMessageBytes = 1024;             
@@ -170,6 +172,22 @@ bool req_int(const json& j, const char* key, long long lo, long long hi,
                               " (it has no sensible default)");
     }
     return opt_int(j, key, lo, hi, out, error);
+}
+
+bool opt_i64(const json& j, const char* key, long long lo, long long hi,
+             long long& out, std::string* error) {
+    const json* v = find(j, key);
+    if (!v) return true;
+    return as_i64_in(*v, key, lo, hi, out, error);
+}
+
+bool req_i64(const json& j, const char* key, long long lo, long long hi,
+             long long& out, std::string* error) {
+    if (!find(j, key)) {
+        return set_err(error, "missing required field " + quoted(key) +
+                              " (it has no sensible default)");
+    }
+    return opt_i64(j, key, lo, hi, out, error);
 }
 
 bool opt_u32(const json& j, const char* key, long long lo, long long hi,
@@ -381,6 +399,14 @@ std::optional<Config> Config::from_json(const json& j, NodeRole role, std::strin
         }
     }
 
+
+    if (role == NodeRole::Leaf) {
+        if (!req_i64(j, kNetMaxBps, 1, kMaxNetMaxBps, c.net_max_bps, error)) {
+            return std::nullopt;
+        }
+    } else if (!opt_i64(j, kNetMaxBps, 1, kMaxNetMaxBps, c.net_max_bps, error)) {
+        return std::nullopt;
+    }
 
     if (!opt_string  (j, kNetIface,         c.net_iface,        error) ||
         !opt_duration(j, kSampleIntervalMs, 0, kMaxIntervalMs,

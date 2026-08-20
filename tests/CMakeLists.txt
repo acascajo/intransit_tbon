@@ -21,6 +21,12 @@ add_executable(tbon_unit_tests
     unit/test_framing.cpp
     unit/test_logger.cpp
     unit/test_packet.cpp
+    unit/test_leaf.cpp
+    ${CMAKE_SOURCE_DIR}/src/leaf/src/LeafNode.cpp
+)
+
+target_include_directories(tbon_unit_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/leaf/include
 )
 
 target_link_libraries(tbon_unit_tests

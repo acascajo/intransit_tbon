@@ -21,6 +21,7 @@ struct Config {
     uint16_t    listen_port      = 9000;     
 
     std::string net_iface;                 
+    long long   net_max_bps = 0;  
     std::chrono::milliseconds sample_interval{1000};      
 
     int         expected_children  = 0;      

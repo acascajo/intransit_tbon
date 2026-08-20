@@ -4,6 +4,7 @@
   "parent_port": 9000,
   "listen_port": 9000,
   "net_iface": "",
+  "net_max_bps": 1000000000,
   "sample_interval_ms": 1000,
   "expected_children": 4,
   "window_timeout_ms": 2000,

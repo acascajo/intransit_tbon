@@ -25,7 +25,8 @@ namespace {
 json minimal_leaf() {
     return json{{"node_id", "leaf-01"},
                 {"parent_host", "10.0.0.1"},
-                {"parent_port", 9000}};
+                {"parent_port", 9000},
+                {"net_max_bps", 1000000000}};
 }
 
 json minimal_intermediate() {
@@ -206,6 +207,30 @@ TEST(Config, RejectsAMissingParentOnALeaf) {
     j = minimal_leaf();
     j.erase("parent_port");
     EXPECT_MENTIONS(reject(j, NodeRole::Leaf), "parent_port");
+}
+
+TEST(Config, RejectsAMissingNetMaxBpsOnALeaf) {
+    json j = minimal_leaf();
+    j.erase("net_max_bps");
+    const std::string error = reject(j, NodeRole::Leaf);
+    EXPECT_MENTIONS(error, "net_max_bps");
+    EXPECT_MENTIONS(error, "required");
+}
+
+TEST(Config, RejectsANetMaxBpsThatCannotBeARate) {
+    EXPECT_MENTIONS(reject_leaf_with("net_max_bps", 0), "net_max_bps");
+    EXPECT_MENTIONS(reject_leaf_with("net_max_bps", -1000), "net_max_bps");
+    EXPECT_MENTIONS(reject_leaf_with("net_max_bps", "1Gbps"), "net_max_bps");
+}
+
+TEST(Config, ReadsANetMaxBpsBeyondThirtyTwoBits) {
+    json j = minimal_leaf();
+    j["net_max_bps"] = 10000000000LL;   // 10 Gbit/s
+    EXPECT_EQ(accept(j, NodeRole::Leaf).net_max_bps, 10000000000LL);
+}
+
+TEST(Config, AcceptsARootWithoutANetMaxBps) {
+    EXPECT_EQ(accept(minimal_root(), NodeRole::Root).net_max_bps, 0);
 }
 
 TEST(Config, RejectsAMissingParentOnAnIntermediate) {
@@ -411,7 +436,8 @@ TEST(ConfigFile, AcceptsCommentsInAConfigFile) {
                                         "  // the node this file belongs to\n"
                                         "  \"node_id\": \"leaf-09\",\n"
                                         "  \"parent_host\": \"10.0.0.1\",\n"
-                                        "  \"parent_port\": 9000 /* inline */\n"
+                                        "  \"parent_port\": 9000, /* inline */\n"
+                                        "  \"net_max_bps\": 1000000000\n"
                                         "}\n");
     std::string error;
     const auto cfg = Config::from_file(path, NodeRole::Leaf, &error);
