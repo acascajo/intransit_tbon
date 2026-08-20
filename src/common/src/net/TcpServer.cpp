@@ -1,5 +1,7 @@
 #include "tbon/net/TcpServer.hpp"
 
+#include "tbon/util/Logger.hpp"
+
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -196,6 +198,7 @@ public:
             last_error_ = reason;
             handler     = error_handler_;
         }
+        TBON_LOG_WARN("listener :" << opts_.port << ": " << reason);
         if (handler) handler(reason);
     }
 

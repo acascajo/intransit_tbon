@@ -9,7 +9,6 @@ if(NOT GTest_FOUND)
         GIT_TAG        v1.14.0
         GIT_SHALLOW    TRUE
     )
-    # Do not install GTest alongside the project
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(googletest)
 endif()
@@ -20,6 +19,7 @@ add_executable(tbon_unit_tests
     unit/test_aggregator.cpp
     unit/test_config.cpp
     unit/test_framing.cpp
+    unit/test_logger.cpp
     unit/test_packet.cpp
 )
 
@@ -27,6 +27,11 @@ target_link_libraries(tbon_unit_tests
     PRIVATE
         tbon_common
         GTest::gtest_main
+)
+
+
+target_compile_definitions(tbon_unit_tests PRIVATE
+    TBON_CONFIG_DIR="${CMAKE_SOURCE_DIR}/config"
 )
 
 target_compile_options(tbon_unit_tests PRIVATE

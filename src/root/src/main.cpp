@@ -8,9 +8,18 @@ int main(int argc, char* argv[]) {
         std::cerr << "Usage: tbon-root <config.json>\n";
         return 1;
     }
-    const auto cfg = tbon::Config::from_file(argv[1]);
-    tbon::Logger::set_node_id(cfg.node_id);
 
-    tbon::RootNode node(cfg);
+    std::string error;
+    const auto cfg = tbon::Config::from_file(argv[1], tbon::NodeRole::Root, &error);
+    if (!cfg) {
+        std::cerr << "tbon-root: " << error << "\n";
+        return 1;
+    }
+
+    if (!tbon::configure_logging(*cfg, &error)) {
+        tbon::Logger::warn("logging to file disabled: " + error);
+    }
+
+    tbon::RootNode node(*cfg);
     node.run();
 }

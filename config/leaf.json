@@ -3,5 +3,15 @@
   "parent_host": "192.168.1.10",
   "parent_port": 9000,
   "net_iface": "",
-  "sample_interval_ms": 1000
+  "sample_interval_ms": 1000,
+  "max_message_bytes": 67108864,
+  "reconnect_backoff_initial_ms": 500,
+  "reconnect_backoff_max_ms": 30000,
+  "max_send_attempts": 3,
+  "max_queued_messages": 64,
+  "log_level": "INFO",
+  "log_file": "logs/leaf-01.log",
+  "log_max_bytes": 10485760,
+  "log_max_files": 5,
+  "log_console": true
 }

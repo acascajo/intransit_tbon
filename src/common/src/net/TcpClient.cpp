@@ -1,5 +1,7 @@
 #include "tbon/net/TcpClient.hpp"
 
+#include "tbon/util/Logger.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -367,6 +369,7 @@ private:
             last_error_ = reason;
             handler     = error_handler_;
         }
+        TBON_LOG_WARN("parent " << target() << ": " << reason);
         if (handler) handler(reason);   
     }
 

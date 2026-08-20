@@ -1,8 +1,17 @@
 {
   "node_id": "root",
   "listen_port": 9000,
-  "net_iface": "eth0",
+  "net_iface": "",
+  "sample_interval_ms": 1000,
   "report_interval_s": 30,
   "alert_log_path": "logs/alerts.jsonl",
-  "model_path": "models/eif.onnx"
+  "model_path": "models/eif.onnx",
+  "max_message_bytes": 67108864,
+  "child_timeout_ms": 5000,
+  "max_queued_per_child": 32,
+  "log_level": "INFO",
+  "log_file": "logs/root.log",
+  "log_max_bytes": 10485760,
+  "log_max_files": 5,
+  "log_console": true
 }

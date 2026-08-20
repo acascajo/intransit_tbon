@@ -9,10 +9,19 @@ int main(int argc, char* argv[]) {
         std::cerr << "Usage: tbon-leaf <config.json>\n";
         return 1;
     }
-    const auto cfg = tbon::Config::from_file(argv[1]);
-    tbon::Logger::set_node_id(cfg.node_id);
 
-    auto source = std::make_unique<tbon::ProcMetricsSource>(cfg.net_iface);
-    tbon::LeafNode node(cfg, std::move(source));
+    std::string error;
+    const auto cfg = tbon::Config::from_file(argv[1], tbon::NodeRole::Leaf, &error);
+    if (!cfg) {
+        std::cerr << "tbon-leaf: " << error << "\n";
+        return 1;
+    }
+
+    if (!tbon::configure_logging(*cfg, &error)) {
+        tbon::Logger::warn("logging to file disabled: " + error);
+    }
+
+    auto source = std::make_unique<tbon::ProcMetricsSource>(cfg->net_iface);
+    tbon::LeafNode node(*cfg, std::move(source));
     node.run();
 }

@@ -1,14 +1,28 @@
 {
   "node_id": "intermediate-01",
-  "listen_port": 9000,
   "parent_host": "192.168.1.1",
   "parent_port": 9000,
-  "net_iface": "eth0",
+  "listen_port": 9000,
+  "net_iface": "",
   "sample_interval_ms": 1000,
   "expected_children": 4,
   "window_timeout_ms": 2000,
   "report_interval_s": 30,
   "theta_warning": 0.5,
   "theta_alert": 0.8,
-  "model_path": "models/eif.onnx"
+  "model_path": "models/eif.onnx",
+
+  "max_message_bytes": 67108864,
+  "reconnect_backoff_initial_ms": 500,
+  "reconnect_backoff_max_ms": 30000,
+  "max_send_attempts": 3,
+  "max_queued_messages": 64,
+  "child_timeout_ms": 5000,
+  "max_queued_per_child": 32,
+  
+  "log_level": "INFO",
+  "log_file": "logs/intermediate-01.log",
+  "log_max_bytes": 10485760,
+  "log_max_files": 5,
+  "log_console": true
 }

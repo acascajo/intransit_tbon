@@ -4,6 +4,7 @@
 #include <tbon/net/Framing.hpp>
 #include <tbon/net/TcpClient.hpp>
 #include <tbon/net/TcpServer.hpp>
+#include <tbon/util/Logger.hpp>
 
 #include <boost/asio.hpp>
 
@@ -144,6 +145,8 @@ std::string raw_frame(MsgType type, const std::string& body) {
 class TcpFixture : public ::testing::Test {
 protected:
     void SetUp() override {
+        Logger::set_level(LogLevel::OFF);
+
         guard_.emplace(asio::make_work_guard(ioc_));
         thread_ = std::thread([this] { ioc_.run(); });
     }
@@ -152,6 +155,7 @@ protected:
         guard_.reset();
         ioc_.stop();
         if (thread_.joinable()) thread_.join();
+        Logger::set_level(LogLevel::INFO);
     }
 
 
