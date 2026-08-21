@@ -21,5 +21,9 @@ int main(int argc, char* argv[]) {
     }
 
     tbon::RootNode node(*cfg);
+    if (!node.start(&error)) {
+        std::cerr << "tbon-root: " << error << "\n";
+        return 1;
+    }
     node.run();
 }

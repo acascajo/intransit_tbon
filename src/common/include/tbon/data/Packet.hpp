@@ -79,7 +79,7 @@ struct SummaryPacket {
     std::string    to_string() const;
 };
 
-// Paqete del modelo de inferencia, serializado en ONNX. Se envía desde el nodo raíz a los nodos intermedios.
+// Paquete del modelo de inferencia, serializado en ONNX. Se envía desde el nodo raíz a los nodos intermedios.
 struct ModelPacket {
     std::string          version;
     std::vector<uint8_t> onnx_bytes;

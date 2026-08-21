@@ -5,6 +5,7 @@
   "sample_interval_ms": 1000,
   "report_interval_s": 30,
   "alert_log_path": "logs/alerts.jsonl",
+  "alert_log_warn_bytes": 1073741824,
   "model_path": "models/eif.onnx",
   "max_message_bytes": 67108864,
   "child_timeout_ms": 5000,

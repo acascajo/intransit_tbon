@@ -324,8 +324,8 @@ bool ProcMetricsSource::read(MetricSample& out) {
 
     out.cpu_usage    = cpu;
     out.mem_usage    = mem;
-    out.net_rx_bps   = rx;
-    out.net_tx_bps   = tx;
+    out.net_rx_bytes_per_s   = rx;
+    out.net_tx_bytes_per_s   = tx;
     out.timestamp_ms = wall_clock_ms();
 
     return mem_ok && cpu_ok && net_ok;

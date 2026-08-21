@@ -257,8 +257,8 @@ TEST_F(ProcMetricsSourceTest, SecondReadComputesExactRates) {
     EXPECT_TRUE(src->last_error().empty());
     EXPECT_DOUBLE_EQ(s.cpu_usage, 0.2);      // 200 busy jiffies out of 1000
     EXPECT_DOUBLE_EQ(s.mem_usage, 0.75);
-    EXPECT_DOUBLE_EQ(s.net_rx_bps, 4000.0);  // 2000 B / 0.5 s
-    EXPECT_DOUBLE_EQ(s.net_tx_bps, 6000.0);  // 3000 B / 0.5 s
+    EXPECT_DOUBLE_EQ(s.net_rx_bytes_per_s, 4000.0);  // 2000 B / 0.5 s
+    EXPECT_DOUBLE_EQ(s.net_tx_bytes_per_s, 6000.0);  // 3000 B / 0.5 s
     EXPECT_GT(s.timestamp_ms, 0);
 }
 
@@ -276,7 +276,7 @@ TEST_F(ProcMetricsSourceTest, IdleSystemReportsZeroCpu) {
 
     ASSERT_TRUE(src->read(s)) << src->last_error();
     EXPECT_DOUBLE_EQ(s.cpu_usage, 0.0);
-    EXPECT_DOUBLE_EQ(s.net_rx_bps, 0.0) << "no traffic between samples";
+    EXPECT_DOUBLE_EQ(s.net_rx_bytes_per_s, 0.0) << "no traffic between samples";
 }
 
 TEST_F(ProcMetricsSourceTest, FullyBusySystemReportsOne) {
@@ -309,7 +309,7 @@ TEST_F(ProcMetricsSourceTest, RatesAreIndependentOfTheInterval) {
     now_ms_ += 2000;
 
     ASSERT_TRUE(src->read(s)) << src->last_error();
-    EXPECT_DOUBLE_EQ(s.net_rx_bps, 1000.0);
+    EXPECT_DOUBLE_EQ(s.net_rx_bytes_per_s, 1000.0);
 }
 
 TEST_F(ProcMetricsSourceTest, StaleCountersAreRejected) {
@@ -321,7 +321,7 @@ TEST_F(ProcMetricsSourceTest, StaleCountersAreRejected) {
     MetricSample s{};
     ASSERT_FALSE(src->read(s));
 
-    now_ms_ += 500;   // /proc/stat unchanged: no CPU time elapsed
+    now_ms_ += 500;   
     EXPECT_FALSE(src->read(s));
     EXPECT_NE(src->last_error().find("did not advance"), std::string::npos)
         << "actual: " << src->last_error();
@@ -367,7 +367,7 @@ TEST_F(ProcMetricsSourceTest, RecoversAfterATransientFailure) {
 
     ASSERT_TRUE(src->read(s)) << src->last_error();
     EXPECT_DOUBLE_EQ(s.cpu_usage, 0.2) << "delta must span one interval, not two";
-    EXPECT_DOUBLE_EQ(s.net_rx_bps, 2000.0);
+    EXPECT_DOUBLE_EQ(s.net_rx_bytes_per_s, 2000.0);
 }
 
 TEST_F(ProcMetricsSourceTest, ResetForcesRepriming) {
@@ -481,7 +481,7 @@ TEST_F(ProcMetricsSourceTest, UsableThroughTheAbstractInterface) {
     EXPECT_LE(s.cpu_usage, 1.0);
     EXPECT_GE(s.mem_usage, 0.0);
     EXPECT_LE(s.mem_usage, 1.0);
-    EXPECT_DOUBLE_EQ(s.net_rx_bps, 1000.0);
+    EXPECT_DOUBLE_EQ(s.net_rx_bytes_per_s, 1000.0);
 }
 
 
@@ -491,13 +491,12 @@ TEST(ProcMetricsSourceLive, ReadsTheRealProcFilesystem) {
         GTEST_SKIP() << "no /proc on this platform";
     }
 
-    ProcMetricsSource src("");   // aggregate every non-loopback interface
+    ProcMetricsSource src("");   
     MetricSample s{};
 
     EXPECT_FALSE(src.read(s)) << "the first reading must always be discarded";
     ASSERT_TRUE(src.primed());
 
-    // Burn a little CPU so the jiffy counters advance past the granularity.
     volatile double sink = 0.0;
     for (int i = 0; i < 5'000'000; ++i) sink += i * 0.5;
     (void)sink;
@@ -507,7 +506,7 @@ TEST(ProcMetricsSourceLive, ReadsTheRealProcFilesystem) {
     EXPECT_LE(s.cpu_usage, 1.0);
     EXPECT_GT(s.mem_usage, 0.0) << "a running system always uses some RAM";
     EXPECT_LE(s.mem_usage, 1.0);
-    EXPECT_GE(s.net_rx_bps, 0.0);
-    EXPECT_GE(s.net_tx_bps, 0.0);
+    EXPECT_GE(s.net_rx_bytes_per_s, 0.0);
+    EXPECT_GE(s.net_tx_bytes_per_s, 0.0);
     EXPECT_GT(s.timestamp_ms, 1'600'000'000'000LL) << "wall-clock ms since epoch";
 }

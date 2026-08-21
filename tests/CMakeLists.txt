@@ -22,11 +22,15 @@ add_executable(tbon_unit_tests
     unit/test_logger.cpp
     unit/test_packet.cpp
     unit/test_leaf.cpp
+    unit/test_root.cpp
     ${CMAKE_SOURCE_DIR}/src/leaf/src/LeafNode.cpp
+    ${CMAKE_SOURCE_DIR}/src/root/src/RootNode.cpp
+    ${CMAKE_SOURCE_DIR}/src/root/src/AlertStore.cpp
 )
 
 target_include_directories(tbon_unit_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/src/leaf/include
+    ${CMAKE_SOURCE_DIR}/src/root/include
 )
 
 target_link_libraries(tbon_unit_tests
@@ -48,6 +52,13 @@ target_compile_options(tbon_unit_tests PRIVATE
 add_executable(tbon_integration_tests
     integration/test_pipeline.cpp
     integration/test_tcp_roundtrip.cpp
+    integration/test_root_cascade.cpp
+    ${CMAKE_SOURCE_DIR}/src/root/src/RootNode.cpp
+    ${CMAKE_SOURCE_DIR}/src/root/src/AlertStore.cpp
+)
+
+target_include_directories(tbon_integration_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/root/include
 )
 
 target_link_libraries(tbon_integration_tests

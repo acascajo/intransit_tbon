@@ -34,7 +34,7 @@ double clamp01(double value) {
 
 bool all_finite(const MetricSample& s) {
     return std::isfinite(s.cpu_usage) && std::isfinite(s.mem_usage) &&
-           std::isfinite(s.net_rx_bps) && std::isfinite(s.net_tx_bps);
+           std::isfinite(s.net_rx_bytes_per_s) && std::isfinite(s.net_tx_bytes_per_s);
 }
 
 std::optional<std::string> read_file(const std::string& path) {
@@ -218,12 +218,12 @@ std::optional<LeafPacket> LeafNode::build_sample() {
     packet.timestamp_ms = sample.timestamp_ms;
     packet.cpu          = clamp01(sample.cpu_usage);
     packet.mem          = clamp01(sample.mem_usage);
-    packet.net_rx       = leaf::normalise_rate(sample.net_rx_bps, cfg_.net_max_bps);
-    packet.net_tx       = leaf::normalise_rate(sample.net_tx_bps, cfg_.net_max_bps);
+    packet.net_rx       = leaf::normalise_rate(sample.net_rx_bytes_per_s, cfg_.net_max_bps);
+    packet.net_tx       = leaf::normalise_rate(sample.net_tx_bytes_per_s, cfg_.net_max_bps);
 
     if (packet.net_rx >= 1.0 || packet.net_tx >= 1.0) {
         TBON_LOG_DEBUG("traffic reached the 'net_max_bps' ceiling: rx "
-                       << sample.net_rx_bps << " B/s, tx " << sample.net_tx_bps << " B/s");
+                       << sample.net_rx_bytes_per_s << " B/s, tx " << sample.net_tx_bytes_per_s << " B/s");
     }
     return packet;
 }

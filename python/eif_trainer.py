@@ -15,13 +15,29 @@ FEATURE_NAMES: List[str] = [
 ]
 
 
+SCHEMA_VERSION = 1
+KIND_ALERT = "alert"
+KIND_SUMMARY = "summary"
+
+
 def _load_jsonl(path: str) -> List[dict]:
     records = []
     with open(path) as fh:
-        for line in fh:
+        for lineno, line in enumerate(fh, start=1):
             line = line.strip()
-            if line:
-                records.append(json.loads(line))
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                print(f"{path}:{lineno}: skipping an unparseable record")
+                continue
+            if record.get("schema") != SCHEMA_VERSION:
+                print(f"{path}:{lineno}: skipping schema {record.get('schema')!r}")
+                continue
+            if record.get("kind") != KIND_SUMMARY:
+                continue
+            records.append(record)
     return records
 
 

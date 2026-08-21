@@ -7,8 +7,8 @@ namespace tbon {
 struct MetricSample {
     double cpu_usage;   // [0, 1]
     double mem_usage;   // [0, 1]
-    double net_rx_bps;  // bytes/s (prenormalización)
-    double net_tx_bps;  // bytes/s (prenormalización)
+    double net_rx_bytes_per_s;
+    double net_tx_bytes_per_s;
     long long timestamp_ms;
 };
 

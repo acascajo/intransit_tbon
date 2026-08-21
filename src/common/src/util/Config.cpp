@@ -36,6 +36,7 @@ constexpr const char* kChildTimeoutMs    = "child_timeout_ms";
 constexpr const char* kMaxQueuedPerChild = "max_queued_per_child";
 constexpr const char* kModelPath         = "model_path";
 constexpr const char* kAlertLogPath      = "alert_log_path";
+constexpr const char* kAlertLogWarnBytes = "alert_log_warn_bytes";
 constexpr const char* kLogLevel          = "log_level";
 constexpr const char* kLogFile           = "log_file";
 constexpr const char* kLogMaxBytes       = "log_max_bytes";
@@ -51,6 +52,8 @@ constexpr long long   kMaxMaxMessageBytes = 1LL << 30;
 constexpr long long   kMinLogMaxBytes    = 1024;
 constexpr long long   kMaxLogMaxBytes    = 1LL << 30;
 constexpr long long   kMaxLogMaxFiles    = 100;
+constexpr long long   kMinAlertWarnBytes = 1LL << 20;   // 1 MiB
+constexpr long long   kMaxAlertWarnBytes = 1LL << 42;   // 4 TiB
 
 bool set_err(std::string* error, std::string msg) {
     if (error) *error = std::move(msg);
@@ -344,6 +347,13 @@ bool validate(const Config& c, NodeRole role, std::string* error) {
         return set_err(error, "field " + quoted(kAlertLogPath) + " is empty");
     }
 
+    if (c.alert_log_warn_bytes > 0 &&
+        static_cast<long long>(c.alert_log_warn_bytes) < kMinAlertWarnBytes) {
+        return set_err(error, "field " + quoted(kAlertLogWarnBytes) +
+                              " must be 0 (never warn) or at least " +
+                              std::to_string(kMinAlertWarnBytes) + " bytes");
+    }
+
     if (!c.log_file.empty() && c.log_max_bytes > 0 &&
         static_cast<long long>(c.log_max_bytes) < kMinLogMaxBytes) {
         return set_err(error, "field " + quoted(kLogMaxBytes) + " must be 0 (never rotate) " +
@@ -439,6 +449,8 @@ std::optional<Config> Config::from_json(const json& j, NodeRole role, std::strin
 
     if (!opt_string   (j, kModelPath,    c.model_path,     error) ||
         !opt_string   (j, kAlertLogPath, c.alert_log_path, error) ||
+        !opt_size     (j, kAlertLogWarnBytes, 0, kMaxAlertWarnBytes,
+                       c.alert_log_warn_bytes, error) ||
         !opt_log_level(j, kLogLevel,     c.log_level,      error) ||
         !opt_string   (j, kLogFile,      c.log_file,       error) ||
         !opt_size     (j, kLogMaxBytes,  0, kMaxLogMaxBytes,     c.log_max_bytes, error) ||

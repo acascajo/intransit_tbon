@@ -46,8 +46,8 @@ MetricSample usable_sample() {
     MetricSample s{};
     s.cpu_usage    = 0.25;
     s.mem_usage    = 0.50;
-    s.net_rx_bps   = 0.0;
-    s.net_tx_bps   = 0.0;
+    s.net_rx_bytes_per_s   = 0.0;
+    s.net_tx_bytes_per_s   = 0.0;
     s.timestamp_ms = kSomeTimestamp;
     return s;
 }
@@ -56,7 +56,7 @@ Config leaf_config() {
     Config cfg;
     cfg.node_id                   = "leaf-01";
     cfg.parent_host               = "127.0.0.1";
-    cfg.parent_port               = 9;     // nothing listens there, on purpose
+    cfg.parent_port               = 9; 
     cfg.net_max_bps               = kGigabit;
     cfg.sample_interval           = 10ms;
     cfg.reconnect_backoff_initial = 50ms;
@@ -202,8 +202,8 @@ TEST_F(LeafTest, CarriesTheNodeIdAndTheTimestampOfTheSample) {
 TEST_F(LeafTest, NormalisesEveryMetricIntoTheUnitInterval) {
     LeafNode node(leaf_config(), std::make_unique<FakeSource>([](MetricSample& out, int) {
         out = usable_sample();
-        out.net_rx_bps = 12500000.0;    // 100 Mbit/s 
-        out.net_tx_bps = 250000000.0;   // 2 Gbit/s
+        out.net_rx_bytes_per_s = 12500000.0;    // 100 Mbit/s 
+        out.net_tx_bytes_per_s = 250000000.0;   // 2 Gbit/s
         return true;
     }));
 
@@ -319,7 +319,7 @@ TEST_F(LeafTest, HonoursAStopThatArrivesBeforeItStarts) {
     });
 
     const bool finished = wait_for([&] { return returned.load(); });
-    if (!finished) node.stop();   // do not hang the suite on a regression
+    if (!finished) node.stop();   
     runner.join();
     EXPECT_TRUE(finished);
 }
@@ -387,7 +387,7 @@ TEST_F(LeafLinkSpeedFileTest, WarnsWhenTheCeilingContradictsTheInterface) {
 
 TEST_F(LeafLinkSpeedFileTest, StaysQuietWhenTheInterfaceExposesNoSpeed) {
     Config cfg = leaf_config();
-    cfg.net_iface = "veth123";   // no speed file at all
+    cfg.net_iface = "veth123";   
 
     LeafNode node(cfg, always_good());
     node.set_sys_root(root_.string());

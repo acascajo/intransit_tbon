@@ -12,6 +12,8 @@ namespace tbon {
 
 enum class NodeRole { Leaf, Intermediate, Root };
 
+inline constexpr std::size_t kDefaultAlertLogWarnBytes = 1024ull * 1024 * 1024;   // 1 GiB
+
 const char* to_string(NodeRole role);
 
 struct Config {
@@ -43,8 +45,9 @@ struct Config {
 
     std::size_t max_queued_per_child = 32;   
 
-    std::string model_path = "models/eif.onnx";           
-    std::string alert_log_path = "logs/alerts.jsonl";     
+    std::string model_path = "models/eif.onnx";
+    std::string alert_log_path = "logs/alerts.jsonl";
+    std::size_t alert_log_warn_bytes = kDefaultAlertLogWarnBytes;
 
     LogLevel    log_level = LogLevel::INFO; 
     std::string log_file;                    
