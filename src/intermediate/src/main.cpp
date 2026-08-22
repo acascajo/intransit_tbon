@@ -23,5 +23,9 @@ int main(int argc, char* argv[]) {
 
     auto source = std::make_unique<tbon::ProcMetricsSource>(cfg->net_iface);
     tbon::IntermediateNode node(*cfg, std::move(source));
+    if (!node.start(&error)) {
+        std::cerr << "tbon-intermediate: " << error << "\n";
+        return 1;
+    }
     node.run();
 }

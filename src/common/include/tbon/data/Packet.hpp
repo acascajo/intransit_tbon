@@ -67,6 +67,9 @@ struct SummaryPacket {
     double net_rx_mean = 0.0, net_rx_max = 0.0, net_rx_min = 0.0;
     double net_tx_mean = 0.0, net_tx_max = 0.0, net_tx_min = 0.0;
 
+    double cpu_var = 0.0;
+    double mem_var = 0.0;
+
     // Resultado de la inferencia, si está en negativo no computado, de lo contrario [0, 1].
     double      anomaly_score = -1.0;
     std::string classification = tbon::classification::kNormal;
@@ -103,6 +106,7 @@ enum class MsgType : uint8_t {
     ALERT        = 3,
     MODEL_UPDATE = 4,
     HELLO        = 5,
+    MODEL_REQUEST = 6,
 };
 
 } // namespace tbon

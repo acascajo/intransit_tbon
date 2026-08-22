@@ -156,6 +156,23 @@ void RootNode::handle_message(const std::string& child_id, MsgType type,
             route(child_id, *pkt, type);
             return;
         }
+        case MsgType::MODEL_REQUEST: {
+            std::string cached;
+            {
+                std::lock_guard<std::mutex> lock(model_mutex_);
+                cached = model_payload_;
+            }
+            if (cached.empty()) {
+                TBON_LOG_DEBUG("child " << child_id << " asked for a model, none published yet");
+                return;
+            }
+            if (server_.send_to(child_id, MsgType::MODEL_UPDATE, cached)) {
+                ++model_requests_;
+                TBON_LOG_INFO("served the current model to child " << child_id << " on request");
+            }
+            return;
+        }
+
         case MsgType::LEAF_SAMPLE:
         case MsgType::MODEL_UPDATE:
         case MsgType::HELLO:
@@ -223,6 +240,11 @@ std::optional<std::size_t> RootNode::publish_model(const std::string& onnx_path,
         return std::nullopt;
     }
 
+    {
+        std::lock_guard<std::mutex> lock(model_mutex_);
+        model_payload_ = payload;
+    }
+
     const std::size_t reached = server_.broadcast(MsgType::MODEL_UPDATE, payload);
     ++models_published_;
 
@@ -243,6 +265,7 @@ RootNode::Stats RootNode::stats() const {
     out.unexpected         = unexpected_.load();
     out.persist_failures   = persist_failures_.load();
     out.models_published   = models_published_.load();
+    out.model_requests     = model_requests_.load();
     return out;
 }
 

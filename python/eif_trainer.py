@@ -1,9 +1,9 @@
 import json
-from pathlib import Path
 from typing import Tuple, List
 
 import numpy as np
 from sklearn.ensemble import IsolationForest
+
 
 
 FEATURE_NAMES: List[str] = [
@@ -11,11 +11,14 @@ FEATURE_NAMES: List[str] = [
     "mem_mean", "mem_max", "mem_min",
     "net_rx_mean", "net_tx_mean",
     "cpu_change_rate", "mem_change_rate",
+    "cpu_var", "mem_var",
     "cpu_mem_ratio",
 ]
 
 
-SCHEMA_VERSION = 1
+RATIO_EPSILON = 1e-9
+
+SCHEMA_VERSION = 2
 KIND_ALERT = "alert"
 KIND_SUMMARY = "summary"
 
@@ -43,18 +46,20 @@ def _load_jsonl(path: str) -> List[dict]:
 
 def _extract_features(records: List[dict]) -> np.ndarray:
     rows = []
-    prev = None
+    previous = {}
     for r in records:
-        row = [
+        node = r.get("node_id")
+        prev = previous.get(node)
+        rows.append([
             r["cpu_mean"], r["cpu_max"], r["cpu_min"],
             r["mem_mean"], r["mem_max"], r["mem_min"],
             r["net_rx_mean"], r["net_tx_mean"],
-            r["cpu_mean"] - (prev["cpu_mean"] if prev else r["cpu_mean"]),
-            r["mem_mean"] - (prev["mem_mean"] if prev else r["mem_mean"]),
-            r["cpu_mean"] / max(r["mem_mean"], 1e-9),
-        ]
-        rows.append(row)
-        prev = r
+            r["cpu_mean"] - prev["cpu_mean"] if prev else 0.0,
+            r["mem_mean"] - prev["mem_mean"] if prev else 0.0,
+            r["cpu_var"], r["mem_var"],
+            r["cpu_mean"] / max(r["mem_mean"], RATIO_EPSILON),
+        ])
+        previous[node] = r
     return np.array(rows, dtype=np.float32)
 
 

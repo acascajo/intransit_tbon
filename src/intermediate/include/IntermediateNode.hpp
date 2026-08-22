@@ -1,43 +1,117 @@
 #pragma once
 #include "Aggregator.hpp"
 #include "InferencePipeline.hpp"
+
 #include <tbon/metrics/IMetricsSource.hpp>
-#include <tbon/net/TcpServer.hpp>
 #include <tbon/net/TcpClient.hpp>
+#include <tbon/net/TcpServer.hpp>
 #include <tbon/util/Config.hpp>
+
 #include <boost/asio.hpp>
+#include <atomic>
+#include <cstdint>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace tbon {
 
+
 class IntermediateNode {
 public:
-    IntermediateNode(const Config& cfg, std::unique_ptr<IMetricsSource> source);
+    struct Stats {
+        uint64_t child_samples      = 0;
+        uint64_t child_summaries    = 0;
+        uint64_t rejected           = 0;   
+        uint64_t unexpected         = 0;   
+        uint64_t windows_closed     = 0;
+        uint64_t windows_early      = 0;   
+        uint64_t windows_empty      = 0;   
+        uint64_t local_discarded    = 0;
+        uint64_t alerts_forwarded   = 0;   
+        uint64_t reports_sent       = 0;
+        uint64_t models_applied     = 0;
+        uint64_t models_relayed     = 0;
+        uint64_t model_requests     = 0;   
+    };
 
+    IntermediateNode(const Config& cfg, std::unique_ptr<IMetricsSource> source);
+    ~IntermediateNode();
+
+    IntermediateNode(const IntermediateNode&)            = delete;
+    IntermediateNode& operator=(const IntermediateNode&) = delete;
+
+    bool start(std::string* error = nullptr);
     void run();
     void stop();
 
-    void update_model(const std::vector<uint8_t>& onnx_bytes);
+ 
+    void handle_child_message(const std::string& child_id, MsgType type,
+                              const std::string& payload);
+
+
+    std::optional<SummaryPacket> close_window(bool early = false);
+
+    std::optional<SummaryPacket> flush_report();
+
+    bool apply_model(const std::string& model_payload);
+
+    uint16_t           listen_port() const;
+    Stats              stats() const;
+    Aggregator&        aggregator() { return aggregator_; }
+    InferencePipeline& pipeline()   { return pipeline_; }
+    std::size_t        buffered_reports() const;
 
 private:
-    void on_child_message(const std::string& peer_id, const std::string& json);
-    void on_window_timeout(const boost::system::error_code& ec);
-    void on_local_sample(const boost::system::error_code& ec);
-    void dispatch_summary(SummaryPacket summary);
+    void schedule_window();
+    void on_window_timer(const boost::system::error_code& ec);
+    void schedule_report();
+    void on_report_timer(const boost::system::error_code& ec);
+    void await_signals();
+
+    void on_parent_message(MsgType type, const std::string& payload);
+    void on_parent_connected();
+
+    void dispatch(SummaryPacket summary);
+    void send_up(const SummaryPacket& summary, MsgType type, TcpClient::Priority priority);
+    std::optional<LeafPacket> sample_local();
+    void maybe_close_early();
+    long long now_ms() const;
 
     Config                          cfg_;
     std::unique_ptr<IMetricsSource> source_;
     boost::asio::io_context         ioc_;
     boost::asio::steady_timer       window_timer_;
-    boost::asio::steady_timer       sample_timer_;
     boost::asio::steady_timer       report_timer_;
+    boost::asio::signal_set         signals_;
     TcpServer                       server_;
     TcpClient                       parent_;
     Aggregator                      aggregator_;
     InferencePipeline               pipeline_;
 
-    std::vector<SummaryPacket>      periodic_buffer_;
+    mutable std::mutex         mutex_;
+    long long                  window_start_ms_ = 0;
+    std::vector<SummaryPacket> report_buffer_;
+    std::string                model_payload_;  
+
+    std::atomic<bool> running_{false};
+    std::atomic<bool> started_{false};
+
+    std::atomic<uint64_t> child_samples_{0};
+    std::atomic<uint64_t> child_summaries_{0};
+    std::atomic<uint64_t> rejected_{0};
+    std::atomic<uint64_t> unexpected_{0};
+    std::atomic<uint64_t> windows_closed_{0};
+    std::atomic<uint64_t> windows_early_{0};
+    std::atomic<uint64_t> windows_empty_{0};
+    std::atomic<uint64_t> local_discarded_{0};
+    std::atomic<uint64_t> alerts_forwarded_{0};
+    std::atomic<uint64_t> reports_sent_{0};
+    std::atomic<uint64_t> models_applied_{0};
+    std::atomic<uint64_t> models_relayed_{0};
+    std::atomic<uint64_t> model_requests_{0};
 };
 
 } // namespace tbon

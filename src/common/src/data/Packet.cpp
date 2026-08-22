@@ -41,8 +41,6 @@ bool want_double(const json& j, const char* key, double& out, std::string* error
     if (!v) return false;
     if (!v->is_number()) return set_err(error, "field " + quoted(key) + " is not a number");
     const double d = v->get<double>();
-    // JSON has no NaN/Infinity literals, but a programmatically built value can
-    // still carry them and would silently serialise as null.
     if (!std::isfinite(d)) return set_err(error, "field " + quoted(key) + " is not finite");
     out = d;
     return true;
@@ -339,6 +337,8 @@ json SummaryPacket::to_json() const {
         {"net_tx_mean",     net_tx_mean},
         {"net_tx_max",      net_tx_max},
         {"net_tx_min",      net_tx_min},
+        {"cpu_var",         cpu_var},
+        {"mem_var",         mem_var},
         {"anomaly_score",   anomaly_score},
         {"classification",  classification},
     };
@@ -379,6 +379,9 @@ std::optional<SummaryPacket> SummaryPacket::from_json(const json& j, std::string
                     p.net_rx_mean, p.net_rx_max, p.net_rx_min, error)) return std::nullopt;
     if (!want_stats(j, "net_tx_mean", "net_tx_max", "net_tx_min",
                     p.net_tx_mean, p.net_tx_max, p.net_tx_min, error)) return std::nullopt;
+
+    if (!want_unit(j, "cpu_var", p.cpu_var, error)) return std::nullopt;
+    if (!want_unit(j, "mem_var", p.mem_var, error)) return std::nullopt;
 
     if (!want_double(j, "anomaly_score", p.anomaly_score, error)) return std::nullopt;
     if (p.anomaly_score < -1.0 || p.anomaly_score > 1.0) {

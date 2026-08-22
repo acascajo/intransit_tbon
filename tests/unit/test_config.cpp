@@ -33,7 +33,8 @@ json minimal_intermediate() {
     return json{{"node_id", "intermediate-01"},
                 {"parent_host", "10.0.0.1"},
                 {"parent_port", 9000},
-                {"expected_children", 4}};
+                {"expected_children", 4},
+                {"net_max_bps", 1000000000}};
 }
 
 json minimal_root() {
@@ -80,6 +81,7 @@ TEST(Config, ReadsEveryFieldOfAFullConfiguration) {
         {"parent_port", 9100},
         {"listen_port", 9200},
         {"net_iface", "eth1"},
+        {"net_max_bps", 10000000000},
         {"sample_interval_ms", 250},
         {"expected_children", 8},
         {"window_timeout_ms", 1500},
@@ -231,6 +233,12 @@ TEST(Config, ReadsANetMaxBpsBeyondThirtyTwoBits) {
 
 TEST(Config, AcceptsARootWithoutANetMaxBps) {
     EXPECT_EQ(accept(minimal_root(), NodeRole::Root).net_max_bps, 0);
+}
+
+TEST(Config, RejectsAnIntermediateWithoutANetMaxBps) {
+    json j = minimal_intermediate();
+    j.erase("net_max_bps");
+    EXPECT_MENTIONS(reject(j, NodeRole::Intermediate), "net_max_bps");
 }
 
 TEST(Config, RejectsAMissingParentOnAnIntermediate) {

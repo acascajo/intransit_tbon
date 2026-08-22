@@ -33,6 +33,7 @@ public:
 
     using MessageHandler = std::function<void(MsgType, const std::string& payload)>;
     using ErrorHandler   = std::function<void(const std::string& reason)>;
+    using ConnectHandler = std::function<void()>;
 
     struct Stats {
         uint64_t    sent       = 0;
@@ -50,6 +51,7 @@ public:
 
     void set_message_handler(MessageHandler handler);
     void set_error_handler(ErrorHandler handler);
+    void set_connect_handler(ConnectHandler handler);
 
     void connect();
     void disconnect();

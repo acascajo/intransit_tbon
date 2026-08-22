@@ -410,11 +410,11 @@ std::optional<Config> Config::from_json(const json& j, NodeRole role, std::strin
     }
 
 
-    if (role == NodeRole::Leaf) {
-        if (!req_i64(j, kNetMaxBps, 1, kMaxNetMaxBps, c.net_max_bps, error)) {
+    if (role == NodeRole::Root) {
+        if (!opt_i64(j, kNetMaxBps, 1, kMaxNetMaxBps, c.net_max_bps, error)) {
             return std::nullopt;
         }
-    } else if (!opt_i64(j, kNetMaxBps, 1, kMaxNetMaxBps, c.net_max_bps, error)) {
+    } else if (!req_i64(j, kNetMaxBps, 1, kMaxNetMaxBps, c.net_max_bps, error)) {
         return std::nullopt;
     }
 

@@ -36,6 +36,7 @@ json valid_summary_json() {
         {"mem_mean",        0.5},  {"mem_max",    0.6},  {"mem_min",    0.4},
         {"net_rx_mean",     0.2},  {"net_rx_max", 0.3},  {"net_rx_min", 0.1},
         {"net_tx_mean",     0.25}, {"net_tx_max", 0.5},  {"net_tx_min", 0.0},
+        {"cpu_var",         0.02}, {"mem_var",    0.01},
         {"anomaly_score",   0.73},
         {"classification",  "WARNING"},
     };
@@ -364,6 +365,7 @@ TEST(SummaryPacket, RoundTripsThroughTheWireFormat) {
     original.mem_mean = 0.55; original.mem_max = 0.6;  original.mem_min = 0.5;
     original.net_rx_mean = 0.2;  original.net_rx_max = 0.35; original.net_rx_min = 0.05;
     original.net_tx_mean = 0.25; original.net_tx_max = 0.5;  original.net_tx_min = 0.0;
+    original.cpu_var = 0.03; original.mem_var = 0.015;
     original.anomaly_score  = 0.8125;
     original.classification = classification::kAlert;
 
@@ -379,6 +381,8 @@ TEST(SummaryPacket, RoundTripsThroughTheWireFormat) {
     EXPECT_DOUBLE_EQ(parsed->cpu_max,       original.cpu_max);
     EXPECT_DOUBLE_EQ(parsed->cpu_min,       original.cpu_min);
     EXPECT_DOUBLE_EQ(parsed->net_tx_min,    original.net_tx_min);
+    EXPECT_DOUBLE_EQ(parsed->cpu_var,       original.cpu_var);
+    EXPECT_DOUBLE_EQ(parsed->mem_var,       original.mem_var);
     EXPECT_DOUBLE_EQ(parsed->anomaly_score, original.anomaly_score);
     EXPECT_EQ(parsed->classification, original.classification);
 }

@@ -7,6 +7,7 @@
 #include <boost/asio.hpp>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -22,6 +23,7 @@ public:
         uint64_t unexpected         = 0;   
         uint64_t persist_failures   = 0;
         uint64_t models_published   = 0;
+        uint64_t model_requests     = 0;   
     };
 
     explicit RootNode(const Config& cfg);
@@ -56,6 +58,9 @@ private:
     boost::asio::signal_set hangup_;
     TcpServer               server_;
     AlertStore              store_;
+    mutable std::mutex model_mutex_;
+    std::string        model_payload_;
+
     std::atomic<bool>       running_{false};
     std::atomic<bool>       started_{false};
 
@@ -65,6 +70,7 @@ private:
     std::atomic<uint64_t> unexpected_{0};
     std::atomic<uint64_t> persist_failures_{0};
     std::atomic<uint64_t> models_published_{0};
+    std::atomic<uint64_t> model_requests_{0};
 };
 
 } // namespace tbon

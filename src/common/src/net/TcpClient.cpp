@@ -96,6 +96,11 @@ public:
         message_handler_ = std::move(handler);
     }
 
+    void set_connect_handler(ConnectHandler handler) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        connect_handler_ = std::move(handler);
+    }
+
     void set_error_handler(ErrorHandler handler) {
         std::lock_guard<std::mutex> lock(mutex_);
         error_handler_ = std::move(handler);
@@ -106,6 +111,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         message_handler_ = nullptr;
         error_handler_   = nullptr;
+        connect_handler_ = nullptr;
     }
 
     bool is_connected() const { return connected_; }
@@ -199,8 +205,19 @@ private:
                                   self->handle_failure("HELLO failed: " + ec.message());
                                   return;
                               }
+                              self->announce_connected();
                               self->maybe_write();
                           });
+    }
+
+    // Fuera del mutex el handler puede llamar a send(), que lo vuelve a coger.
+    void announce_connected() {
+        ConnectHandler handler;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            handler = connect_handler_;
+        }
+        if (handler) handler();
     }
 
     void handle_failure(std::string reason) {
@@ -411,6 +428,7 @@ private:
     std::string          last_error_;
     MessageHandler       message_handler_;
     ErrorHandler         error_handler_;
+    ConnectHandler       connect_handler_;
 };
 
 
@@ -428,6 +446,10 @@ void TcpClient::set_message_handler(MessageHandler handler) {
 
 void TcpClient::set_error_handler(ErrorHandler handler) {
     impl_->set_error_handler(std::move(handler));
+}
+
+void TcpClient::set_connect_handler(ConnectHandler handler) {
+    impl_->set_connect_handler(std::move(handler));
 }
 
 void TcpClient::connect()    { impl_->start(); }

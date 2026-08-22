@@ -1,7 +1,6 @@
 add_executable(tbon_root
     src/RootNode.cpp
     src/AlertStore.cpp
-    src/ModelDistributor.cpp
     src/main.cpp
 )
 

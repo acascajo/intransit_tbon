@@ -35,6 +35,7 @@ bool to_msg_type(uint8_t raw, MsgType& out) {
         case MsgType::ALERT:
         case MsgType::MODEL_UPDATE:
         case MsgType::HELLO:
+        case MsgType::MODEL_REQUEST:
             out = static_cast<MsgType>(raw);
             return true;
     }
@@ -47,7 +48,8 @@ const char* name(MsgType type) {
         case MsgType::SUMMARY:      return "SUMMARY";
         case MsgType::ALERT:        return "ALERT";
         case MsgType::MODEL_UPDATE: return "MODEL_UPDATE";
-        case MsgType::HELLO:        return "HELLO";
+        case MsgType::HELLO:         return "HELLO";
+        case MsgType::MODEL_REQUEST: return "MODEL_REQUEST";
     }
     return "UNKNOWN";
 }
