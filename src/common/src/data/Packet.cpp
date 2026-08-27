@@ -177,6 +177,25 @@ bool classification::is_valid(std::string_view label) {
 }
 
 
+const char* aggregation::to_string(Shape shape) {
+    switch (shape) {
+        case Shape::WINDOW: return kWindow;
+        case Shape::REPORT: return kReport;
+    }
+    return kWindow;
+}
+
+std::optional<aggregation::Shape> aggregation::from_string(std::string_view text) {
+    if (text == kWindow) return Shape::WINDOW;
+    if (text == kReport) return Shape::REPORT;
+    return std::nullopt;
+}
+
+bool aggregation::is_valid(std::string_view shape) {
+    return from_string(shape).has_value();
+}
+
+
 std::string codec::base64_encode(const uint8_t* data, std::size_t len) {
     std::string out;
     out.resize((len + 2) / 3 * 4);   
@@ -341,6 +360,7 @@ json SummaryPacket::to_json() const {
         {"mem_var",         mem_var},
         {"anomaly_score",   anomaly_score},
         {"classification",  classification},
+        {"aggregation",     aggregation},
     };
 }
 
@@ -394,6 +414,13 @@ std::optional<SummaryPacket> SummaryPacket::from_json(const json& j, std::string
     if (!tbon::classification::is_valid(p.classification)) {
         set_err(error, "field 'classification' is not one of NORMAL/WARNING/ALERT: '" +
                        p.classification + "'");
+        return std::nullopt;
+    }
+
+    if (!want_string(j, "aggregation", p.aggregation, error)) return std::nullopt;
+    if (!tbon::aggregation::is_valid(p.aggregation)) {
+        set_err(error, "field 'aggregation' is not one of window/report: '" +
+                       p.aggregation + "'");
         return std::nullopt;
     }
     return p;
@@ -462,8 +489,7 @@ std::optional<ModelPacket> ModelPacket::from_json(const json& j, std::string* er
         return std::nullopt;
     }
 
-    // Both checks exist on purpose: the length catches a truncated transfer
-    // cheaply, the CRC catches silent corruption of the bytes themselves.
+
     if (static_cast<long long>(p.onnx_bytes.size()) != size_bytes) {
         set_err(error, "model payload is " + std::to_string(p.onnx_bytes.size()) +
                        " bytes but 'size_bytes' says " + std::to_string(size_bytes));

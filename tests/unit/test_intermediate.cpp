@@ -4,6 +4,7 @@
 #include <IntermediateNode.hpp>
 #include <tbon/util/Logger.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <functional>
@@ -128,7 +129,7 @@ TEST_F(IntermediateTest, FeatureOrderIsTheOneThePythonTrainerExpects) {
         "cpu_mean", "cpu_max", "cpu_min",
         "mem_mean", "mem_max", "mem_min",
         "net_rx_mean", "net_tx_mean",
-        "cpu_change_rate", "mem_change_rate",
+        "cpu_change_per_s", "mem_change_per_s",
         "cpu_var", "mem_var",
         "cpu_mem_ratio",
     };
@@ -146,9 +147,10 @@ TEST_F(IntermediateTest, FeatureExtractionPlacesEveryValueWhereItsNameSays) {
     s.cpu_var = 0.08; s.mem_var = 0.09;
 
     features::Previous prev;
-    prev.valid    = true;
-    prev.cpu_mean = 0.01;
-    prev.mem_mean = 0.04;
+    prev.valid         = true;
+    prev.cpu_mean      = 0.01;
+    prev.mem_mean      = 0.04;
+    prev.window_end_ms = s.window_end_ms - 2000;   // two seconds earlier
 
     const auto f = features::extract(s, prev);
     EXPECT_DOUBLE_EQ(f[0], 0.11);
@@ -159,11 +161,46 @@ TEST_F(IntermediateTest, FeatureExtractionPlacesEveryValueWhereItsNameSays) {
     EXPECT_DOUBLE_EQ(f[5], 0.33);
     EXPECT_DOUBLE_EQ(f[6], 0.66);
     EXPECT_DOUBLE_EQ(f[7], 0.77);
-    EXPECT_DOUBLE_EQ(f[8], 0.11 - 0.01);
-    EXPECT_DOUBLE_EQ(f[9], 0.44 - 0.04);
+    EXPECT_DOUBLE_EQ(f[8], (0.11 - 0.01) / 2.0);
+    EXPECT_DOUBLE_EQ(f[9], (0.44 - 0.04) / 2.0);
     EXPECT_DOUBLE_EQ(f[10], 0.08);
     EXPECT_DOUBLE_EQ(f[11], 0.09);
     EXPECT_DOUBLE_EQ(f[12], 0.11 / 0.44);
+}
+
+TEST_F(IntermediateTest, TheChangeRateIsPerSecondAndNotPerWindow) {
+    auto previous = valid_summary();
+    previous.cpu_mean = 0.20;
+
+    features::Previous prev;
+    prev.valid         = true;
+    prev.cpu_mean      = previous.cpu_mean;
+    prev.window_end_ms = previous.window_end_ms;
+
+    auto after_one_second = valid_summary();
+    after_one_second.cpu_mean      = 0.30;
+    after_one_second.window_end_ms = previous.window_end_ms + 1000;
+
+    auto after_two_seconds = after_one_second;
+    after_two_seconds.window_end_ms = previous.window_end_ms + 2000;
+
+    EXPECT_DOUBLE_EQ(features::extract(after_one_second, prev)[8], 0.10);
+    EXPECT_DOUBLE_EQ(features::extract(after_two_seconds, prev)[8], 0.05);
+}
+
+TEST_F(IntermediateTest, TheChangeRateIsZeroWhenNoTimePassed) {
+    features::Previous prev;
+    prev.valid         = true;
+    prev.cpu_mean      = 0.20;
+    prev.window_end_ms = kSomeTimestamp;
+
+    auto same_instant = valid_summary();
+    same_instant.cpu_mean      = 0.90;
+    same_instant.window_end_ms = kSomeTimestamp;
+
+    EXPECT_DOUBLE_EQ(features::extract(same_instant, prev)[8], 0.0)
+        << "dividing by a zero-length gap must not produce infinity";
+    EXPECT_TRUE(std::isfinite(features::extract(same_instant, prev)[9]));
 }
 
 TEST_F(IntermediateTest, TheChangeRateIsZeroOnTheFirstWindowOfANode) {
@@ -211,8 +248,9 @@ TEST_F(IntermediateTest, TheChangeRateNeverCrossesNodes) {
     pipeline.remember(other);
 
     auto next = valid_summary();
-    next.node_id  = "node-a";
-    next.cpu_mean = 0.30;
+    next.node_id      = "node-a";
+    next.cpu_mean     = 0.30;
+    next.window_end_ms = first.window_end_ms + 1000;
 
     const auto f = pipeline.build_features(next);
     EXPECT_DOUBLE_EQ(f[8], 0.30 - 0.20) << "node-b must not be subtracted from node-a";
@@ -293,7 +331,54 @@ TEST_F(IntermediateTest, RefusingAModelSaysWhy) {
     std::string error;
     EXPECT_FALSE(pipeline.load_model(std::vector<uint8_t>{1, 2, 3}, &error));
     EXPECT_FALSE(error.empty());
-    EXPECT_NE(error.find("passive"), std::string::npos) << error;
+    EXPECT_FALSE(pipeline.is_active());
+    EXPECT_TRUE(pipeline.model_version().empty());
+}
+
+TEST_F(IntermediateTest, RefusingAModelFileThatIsNotThereSaysWhy) {
+    InferencePipeline pipeline(intermediate_config());
+    std::string error;
+    EXPECT_FALSE(pipeline.load_model(std::string("/nonexistent/eif.onnx"), &error));
+    EXPECT_NE(error.find("/nonexistent/eif.onnx"), std::string::npos) << error;
+}
+
+//  The score convention
+
+TEST_F(IntermediateTest, TheScoreConversionPutsScikitLearnsBoundaryOnAHalf) {
+    for (const double scale : {0.001, 0.04, 1.0, 100.0}) {
+        EXPECT_DOUBLE_EQ(model_contract::score_from_decision(0.0, scale), 0.5)
+            << "scale " << scale;
+    }
+}
+
+TEST_F(IntermediateTest, TheScoreConversionGrowsAsTheModelGetsMoreSuspicious) {
+    const double scale = 0.04;
+    double previous = model_contract::score_from_decision(0.2, scale);
+    for (const double decision : {0.1, 0.05, 0.0, -0.05, -0.1, -0.2}) {
+        const double score = model_contract::score_from_decision(decision, scale);
+        EXPECT_GT(score, previous) << "decision " << decision;
+        EXPECT_GE(score, 0.0);
+        EXPECT_LE(score, 1.0);
+        previous = score;
+    }
+}
+
+TEST_F(IntermediateTest, TheScoreConversionSurvivesAnythingItIsHanded) {
+    for (const double scale : {0.0, -1.0}) {
+        const double score = model_contract::score_from_decision(-0.1, scale);
+        EXPECT_TRUE(std::isfinite(score));
+        EXPECT_GE(score, 0.0);
+        EXPECT_LE(score, 1.0);
+    }
+    EXPECT_TRUE(std::isfinite(model_contract::score_from_decision(-1e9, 1e-9)));
+    EXPECT_TRUE(std::isfinite(model_contract::score_from_decision(std::nan(""), 0.04)));
+}
+
+TEST_F(IntermediateTest, TheFeatureContractIsWhatTravelsInTheModel) {
+    const std::string csv = features::names_csv();
+    EXPECT_NE(csv.find("cpu_mean"), std::string::npos);
+    EXPECT_NE(csv.find("cpu_mem_ratio"), std::string::npos);
+    EXPECT_EQ(std::count(csv.begin(), csv.end(), ','), features::kCount - 1);
 }
 
 TEST_F(IntermediateTest, PassiveModeStillRemembersTheWindow) {
@@ -304,7 +389,8 @@ TEST_F(IntermediateTest, PassiveModeStillRemembersTheWindow) {
     EXPECT_FALSE(pipeline.run(first).has_value());
 
     auto second = valid_summary();
-    second.cpu_mean = 0.5;
+    second.cpu_mean      = 0.5;
+    second.window_end_ms = first.window_end_ms + 1000;
     EXPECT_DOUBLE_EQ(pipeline.build_features(second)[8], 0.5 - 0.2);
 }
 
@@ -409,15 +495,31 @@ TEST_F(IntermediateTest, TheWindowIsEmptyAgainAfterClosing) {
 
 //  The node: routing by classification 
 
-TEST_F(IntermediateTest, BuffersItsOwnWindowsForThePeriodicReport) {
+TEST_F(IntermediateTest, EmitsEveryWindowOnItsOwnWhilePassive) {
     IntermediateNode node(intermediate_config(), source_reading(0.3, 0.3));
 
-    node.close_window();
-    node.close_window();
+    const auto first  = node.close_window();
+    const auto second = node.close_window();
 
-    EXPECT_EQ(node.buffered_reports(), 2u);
+    ASSERT_TRUE(first.has_value());
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(node.buffered_reports(), 0u)
+        << "warm-up is the phase that does not reduce data: nothing waits for a report";
+    EXPECT_EQ(first->aggregation, std::string(aggregation::kWindow));
     EXPECT_EQ(node.stats().alerts_forwarded, 0u)
         << "passive mode classifies nothing, so nothing is urgent";
+}
+
+TEST_F(IntermediateTest, AWindowAndAReportSayWhichShapeTheyAre) {
+    IntermediateNode node(intermediate_config(), source_reading(0.3, 0.3));
+
+    const auto window = node.close_window();
+    ASSERT_TRUE(window.has_value());
+    EXPECT_EQ(window->aggregation, std::string(aggregation::kWindow));
+
+    const auto consolidated = report::consolidate({*window, *window}, "intermediate-01");
+    EXPECT_EQ(consolidated.aggregation, std::string(aggregation::kReport))
+        << "the model is fitted on one of the two shapes and scores the other badly";
 }
 
 TEST_F(IntermediateTest, RelaysAChildAlertImmediatelyWithoutBuffering) {
@@ -439,7 +541,8 @@ TEST_F(IntermediateTest, FoldsAChildSummaryAndKeepsItsWarning) {
     node.handle_child_message("intermediate-02", MsgType::SUMMARY, warning.to_string());
 
     EXPECT_EQ(node.stats().child_summaries, 1u);
-    EXPECT_EQ(node.buffered_reports(), 1u) << "the WARNING verdict was kept";
+    EXPECT_EQ(node.buffered_reports(), 0u)
+        << "while passive the child verdict rises straight away, it does not wait";
 
     const auto summary = node.close_window();
     ASSERT_TRUE(summary.has_value());
@@ -486,40 +589,38 @@ TEST_F(IntermediateTest, ThePeriodicReportSaysNothingWhenNothingHappened) {
 }
 
 TEST_F(IntermediateTest, ConsolidatesSeveralWindowsIntoOneSummary) {
-    IntermediateNode node(intermediate_config(), source_reading(0.2, 0.4));
+    const auto window = child_summary("intermediate-01", classification::kNormal, -1.0, 0.2);
 
-    node.close_window();
-    node.close_window();
-    node.close_window();
-    ASSERT_EQ(node.buffered_reports(), 3u);
+    const auto consolidated = report::consolidate({window, window, window}, "intermediate-01");
+    EXPECT_EQ(consolidated.node_id, "intermediate-01");
+    EXPECT_DOUBLE_EQ(consolidated.cpu_mean, 0.2);
+}
 
-    const auto report = node.flush_report();
-    ASSERT_TRUE(report.has_value());
-    EXPECT_EQ(report->node_id, "intermediate-01");
-    EXPECT_DOUBLE_EQ(report->cpu_mean, 0.2);
-    EXPECT_EQ(node.stats().reports_sent, 1u);
-    EXPECT_EQ(node.buffered_reports(), 0u) << "flushing empties the buffer";
+TEST_F(IntermediateTest, ConsolidatingNothingProducesAnEmptyReport) {
+    const auto consolidated = report::consolidate({}, "intermediate-01");
+    EXPECT_EQ(consolidated.node_id, "intermediate-01");
+    EXPECT_EQ(consolidated.classification, std::string(classification::kNormal));
+}
+
+TEST_F(IntermediateTest, FlushingWithNothingBufferedSendsNothing) {
+    IntermediateNode node(intermediate_config(), source_never_ready());
+
+    EXPECT_FALSE(node.flush_report().has_value());
+    EXPECT_EQ(node.stats().reports_sent, 0u);
 }
 
 
 TEST_F(IntermediateTest, ConsolidationKeepsTheWorstVerdictAndTheHighestScore) {
-    IntermediateNode node(intermediate_config(), source_never_ready());
+    const auto quiet   = child_summary("i-02", classification::kNormal, 0.1);
+    const auto worried = child_summary("i-03", classification::kWarning, 0.62);
 
-    node.handle_child_message("i-02", MsgType::SUMMARY,
-                              child_summary("i-02", classification::kNormal, 0.1).to_string());
-    node.handle_child_message("i-03", MsgType::SUMMARY,
-                              child_summary("i-03", classification::kWarning, 0.62).to_string());
-    node.close_window();   
-
-    const auto report = node.flush_report();
-    ASSERT_TRUE(report.has_value());
-    EXPECT_EQ(report->classification, std::string(classification::kWarning));
-    EXPECT_DOUBLE_EQ(report->anomaly_score, 0.62);
+    const auto consolidated = report::consolidate({quiet, worried, quiet}, "intermediate-01");
+    EXPECT_EQ(consolidated.classification, std::string(classification::kWarning))
+        << "a WARNING must not dissolve into a quiet period";
+    EXPECT_DOUBLE_EQ(consolidated.anomaly_score, 0.62);
 }
 
 TEST_F(IntermediateTest, ConsolidationKeepsThePeaksAndSpansTheWholePeriod) {
-    IntermediateNode node(intermediate_config(), source_never_ready());
-
     auto low  = child_summary("i-02", classification::kWarning, 0.55, 0.20, 0.30);
     auto high = child_summary("i-03", classification::kWarning, 0.51, 0.60, 0.95);
     low.window_start_ms  = 1000;
@@ -527,46 +628,72 @@ TEST_F(IntermediateTest, ConsolidationKeepsThePeaksAndSpansTheWholePeriod) {
     high.window_start_ms = 5000;
     high.window_end_ms   = 6000;
 
-    node.handle_child_message("i-02", MsgType::SUMMARY, low.to_string());
-    node.handle_child_message("i-03", MsgType::SUMMARY, high.to_string());
-
-    const auto report = node.flush_report();
-    ASSERT_TRUE(report.has_value());
-    EXPECT_DOUBLE_EQ(report->cpu_max, 0.95) << "the peak survives consolidation";
-    EXPECT_DOUBLE_EQ(report->cpu_mean, 0.4) << "means are averaged window by window";
-    EXPECT_EQ(report->window_start_ms, 1000) << "the report spans the whole period";
-    EXPECT_EQ(report->window_end_ms, 6000);
-    EXPECT_EQ(report->timestamp_ms, 6000);
+    const auto consolidated = report::consolidate({low, high}, "intermediate-01");
+    EXPECT_DOUBLE_EQ(consolidated.cpu_max, 0.95) << "the peak survives consolidation";
+    EXPECT_DOUBLE_EQ(consolidated.cpu_mean, 0.4) << "means are averaged window by window";
+    EXPECT_EQ(consolidated.window_start_ms, 1000) << "the report spans the whole period";
+    EXPECT_EQ(consolidated.window_end_ms, 6000);
+    EXPECT_EQ(consolidated.timestamp_ms, 6000);
 }
 
 TEST_F(IntermediateTest, ConsolidationAveragesTheVariancesRatherThanRecomputingThem) {
-    IntermediateNode node(intermediate_config(), source_never_ready());
-
     auto first  = child_summary("i-02", classification::kWarning, 0.55, 0.10, 0.20);
     auto second = child_summary("i-03", classification::kWarning, 0.55, 0.90, 0.95);
     first.cpu_var  = 0.02;
     second.cpu_var = 0.06;
 
-    node.handle_child_message("i-02", MsgType::SUMMARY, first.to_string());
-    node.handle_child_message("i-03", MsgType::SUMMARY, second.to_string());
-
-    const auto report = node.flush_report();
-    ASSERT_TRUE(report.has_value());
-    EXPECT_DOUBLE_EQ(report->cpu_var, 0.04) << "mean of 0.02 and 0.06";
+    const auto consolidated = report::consolidate({first, second}, "intermediate-01");
+    EXPECT_DOUBLE_EQ(consolidated.cpu_var, 0.04) << "mean of 0.02 and 0.06";
 }
 
 TEST_F(IntermediateTest, TheConsolidatedReportPassesItsOwnValidation) {
     IntermediateNode node(intermediate_config(), source_reading(0.35, 0.65));
 
-    node.close_window();
-    node.close_window();
-
-    const auto report = node.flush_report();
-    ASSERT_TRUE(report.has_value());
+    const auto window = node.close_window();
+    ASSERT_TRUE(window.has_value());
+    const auto consolidated = report::consolidate({*window, *window}, "intermediate-01");
 
     std::string error;
-    const auto reparsed = SummaryPacket::from_string(report->to_string(), &error);
-    EXPECT_TRUE(reparsed.has_value()) << "the root would reject this: " << error;
+    for (const SummaryPacket& packet : {*window, consolidated}) {
+        const auto reparsed = SummaryPacket::from_string(packet.to_string(), &error);
+        ASSERT_TRUE(reparsed.has_value()) << "the root would reject this: " << error;
+        EXPECT_EQ(reparsed->aggregation, packet.aggregation);
+    }
+}
+
+//  Windows nobody but us contributed to
+
+TEST_F(IntermediateTest, DoesNotScoreAWindowNoChildContributedTo) {
+    IntermediateNode node(intermediate_config(), source_reading(0.3, 0.3));
+
+    const auto window = node.close_window();
+    ASSERT_TRUE(window.has_value());
+    EXPECT_EQ(window->child_count, 0);
+    EXPECT_EQ(node.stats().windows_childless, 1u);
+    EXPECT_DOUBLE_EQ(window->anomaly_score, -1.0) << "an unscored window says so";
+    EXPECT_EQ(window->classification, std::string(classification::kNormal));
+}
+
+TEST_F(IntermediateTest, StillReportsItsOwnMetricsWithNoChildren) {
+    IntermediateNode node(intermediate_config(), source_reading(0.42, 0.24));
+
+    const auto window = node.close_window();
+    ASSERT_TRUE(window.has_value());
+    EXPECT_DOUBLE_EQ(window->cpu_mean, 0.42)
+        << "a hole in the record exactly when children vanish is worse than a row";
+    EXPECT_DOUBLE_EQ(window->mem_mean, 0.24);
+    EXPECT_EQ(node.buffered_reports(), 0u) << "and it never joins a consolidation";
+}
+
+TEST_F(IntermediateTest, CountsEveryChildlessWindowButSaysItOnce) {
+    IntermediateNode node(intermediate_config(), source_reading(0.3, 0.3));
+
+    node.close_window();
+    node.close_window();
+    node.close_window();
+    EXPECT_EQ(node.stats().windows_childless, 3u);
+    EXPECT_EQ(node.stats().alerts_forwarded, 0u)
+        << "the same alert every window until a child returns is what this avoids";
 }
 
 //  The node: models travelling down the tree 

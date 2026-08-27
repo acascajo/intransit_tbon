@@ -141,6 +141,7 @@ SummaryPacket Aggregator::close(const std::string& self_node_id,
 
     out.anomaly_score  = -1.0;
     out.classification = tbon::classification::kNormal;
+    out.aggregation    = tbon::aggregation::kWindow;
 
     reset();
     return out;

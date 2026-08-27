@@ -1,0 +1,3 @@
+# LeakSanitizer suppressions.
+#
+leak:libonnxruntime.so

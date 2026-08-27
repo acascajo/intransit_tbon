@@ -26,6 +26,22 @@ bool is_valid(std::string_view label);
 } // namespace classification
 
 
+
+namespace aggregation {
+inline constexpr const char* kWindow = "window";  
+inline constexpr const char* kReport = "report";   
+
+enum class Shape { WINDOW, REPORT };
+
+const char* to_string(Shape shape);
+
+std::optional<Shape> from_string(std::string_view text);
+
+bool is_valid(std::string_view shape);
+
+} // namespace aggregation
+
+
 namespace codec {
 
 std::string base64_encode(const uint8_t* data, std::size_t len);
@@ -73,6 +89,8 @@ struct SummaryPacket {
     // Resultado de la inferencia, si está en negativo no computado, de lo contrario [0, 1].
     double      anomaly_score = -1.0;
     std::string classification = tbon::classification::kNormal;
+
+    std::string aggregation = tbon::aggregation::kWindow;
 
     static std::optional<SummaryPacket> from_json(const nlohmann::json& j,
                                                   std::string* error = nullptr);

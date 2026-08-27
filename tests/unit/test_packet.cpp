@@ -39,6 +39,7 @@ json valid_summary_json() {
         {"cpu_var",         0.02}, {"mem_var",    0.01},
         {"anomaly_score",   0.73},
         {"classification",  "WARNING"},
+        {"aggregation",     "window"},
     };
 }
 
@@ -404,6 +405,29 @@ TEST(SummaryPacket, AcceptsTheNotComputedScoreSentinel) {
     const auto p = SummaryPacket::from_json(j, &err);
     ASSERT_TRUE(p.has_value()) << err;
     EXPECT_DOUBLE_EQ(p->anomaly_score, -1.0);
+}
+
+TEST(SummaryPacket, AcceptsBothAggregationShapes) {
+    for (const char* shape : {"window", "report"}) {
+        json j = valid_summary_json();
+        j["aggregation"] = shape;
+
+        std::string err;
+        const auto p = SummaryPacket::from_json(j, &err);
+        ASSERT_TRUE(p.has_value()) << err;
+        EXPECT_EQ(p->aggregation, std::string(shape));
+    }
+}
+
+TEST(SummaryPacket, RejectsAnUnknownAggregationShape) {
+    for (const char* bad : {"windows", "WINDOW", "consolidated", ""}) {
+        json j = valid_summary_json();
+        j["aggregation"] = bad;
+
+        std::string err;
+        EXPECT_FALSE(SummaryPacket::from_json(j, &err).has_value()) << bad;
+        EXPECT_NE(err.find("aggregation"), std::string::npos) << err;
+    }
 }
 
 TEST(SummaryPacket, RejectsOutOfRangeScore) {

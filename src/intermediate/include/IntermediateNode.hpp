@@ -18,6 +18,20 @@
 
 namespace tbon {
 
+// The periodic report, as pure arithmetic over the windows of a period. Means
+// are averaged window by window with equal weight, peaks are maxima of maxima
+// and minima of minima, and the verdict is the worst of the period with its
+// highest score: averaging either would let a WARNING dissolve into half an hour
+// of quiet. Variances are averaged rather than recomputed, because cpu_var means
+// "spread between the nodes of the subtree" and taking the variance of the window
+// means would turn it into "spread over time" under the same name.
+namespace report {
+
+SummaryPacket consolidate(const std::vector<SummaryPacket>& windows,
+                          const std::string&                self_node_id);
+
+} // namespace report
+
 
 class IntermediateNode {
 public:
@@ -29,6 +43,7 @@ public:
         uint64_t windows_closed     = 0;
         uint64_t windows_early      = 0;   
         uint64_t windows_empty      = 0;   
+        uint64_t windows_childless  = 0;   
         uint64_t local_discarded    = 0;
         uint64_t alerts_forwarded   = 0;   
         uint64_t reports_sent       = 0;
@@ -75,6 +90,8 @@ private:
     void on_parent_connected();
 
     void dispatch(SummaryPacket summary);
+    void buffer_or_send(SummaryPacket summary);
+    void raise_child_verdict(const SummaryPacket& child);
     void send_up(const SummaryPacket& summary, MsgType type, TcpClient::Priority priority);
     std::optional<LeafPacket> sample_local();
     void maybe_close_early();
@@ -94,10 +111,15 @@ private:
     mutable std::mutex         mutex_;
     long long                  window_start_ms_ = 0;
     std::vector<SummaryPacket> report_buffer_;
-    std::string                model_payload_;  
+    std::string                model_payload_;
+
+
+    tbon::classification::Label child_verdict_ = tbon::classification::Label::NORMAL;
+    double                      child_score_   = -1.0;
 
     std::atomic<bool> running_{false};
     std::atomic<bool> started_{false};
+    std::atomic<bool> childless_{false};
 
     std::atomic<uint64_t> child_samples_{0};
     std::atomic<uint64_t> child_summaries_{0};
@@ -106,6 +128,7 @@ private:
     std::atomic<uint64_t> windows_closed_{0};
     std::atomic<uint64_t> windows_early_{0};
     std::atomic<uint64_t> windows_empty_{0};
+    std::atomic<uint64_t> windows_childless_{0};
     std::atomic<uint64_t> local_discarded_{0};
     std::atomic<uint64_t> alerts_forwarded_{0};
     std::atomic<uint64_t> reports_sent_{0};

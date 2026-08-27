@@ -58,6 +58,7 @@ add_executable(tbon_integration_tests
     integration/test_pipeline.cpp
     integration/test_tcp_roundtrip.cpp
     integration/test_root_cascade.cpp
+    integration/test_model_roundtrip.cpp
     ${CMAKE_SOURCE_DIR}/src/root/src/RootNode.cpp
     ${CMAKE_SOURCE_DIR}/src/root/src/AlertStore.cpp
     ${CMAKE_SOURCE_DIR}/src/intermediate/src/IntermediateNode.cpp
@@ -78,16 +79,52 @@ target_link_libraries(tbon_integration_tests
         GTest::gtest_main
 )
 
+# ── Round-trip fixtures ────────────────────────────────────────────────────────
+set(TBON_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/model_fixtures")
+set(TBON_FIXTURE_SCRIPT "${CMAKE_SOURCE_DIR}/tests/fixtures/make_model_fixtures.py")
+
+add_custom_command(
+    OUTPUT  "${TBON_FIXTURE_DIR}/.stamp"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${TBON_FIXTURE_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E rm -f "${TBON_FIXTURE_DIR}/expected.json"
+    COMMAND sh -c "python3 '${TBON_FIXTURE_SCRIPT}' '${CMAKE_SOURCE_DIR}/python' '${TBON_FIXTURE_DIR}' > '${TBON_FIXTURE_DIR}/generate.log' 2>&1 || true"
+    COMMAND ${CMAKE_COMMAND} -E touch "${TBON_FIXTURE_DIR}/.stamp"
+    DEPENDS "${TBON_FIXTURE_SCRIPT}"
+            "${CMAKE_SOURCE_DIR}/python/eif_trainer.py"
+            "${CMAKE_SOURCE_DIR}/python/onnx_exporter.py"
+    COMMENT "Training and exporting the round-trip model fixtures"
+    VERBATIM
+)
+add_custom_target(tbon_model_fixtures DEPENDS "${TBON_FIXTURE_DIR}/.stamp")
+add_dependencies(tbon_integration_tests tbon_model_fixtures)
+
+target_compile_definitions(tbon_integration_tests PRIVATE
+    TBON_FIXTURE_DIR="${TBON_FIXTURE_DIR}"
+)
+
 target_compile_options(tbon_integration_tests PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra>
 )
 
+
+if(ONNXRuntime_FOUND)
+    foreach(target tbon_unit_tests tbon_integration_tests)
+        target_link_libraries(${target} PRIVATE ONNXRuntime::ONNXRuntime)
+        target_compile_definitions(${target} PRIVATE TBON_WITH_ONNX)
+    endforeach()
+endif()
+
 # ── Test discovery ─────────────────────────────────────────────────────────────
 include(GoogleTest)
+
+set(TBON_LSAN_OPTIONS "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp")
+
 gtest_discover_tests(tbon_unit_tests
     PROPERTIES LABELS "unit"
+               ENVIRONMENT "${TBON_LSAN_OPTIONS}"
 )
 gtest_discover_tests(tbon_integration_tests
     PROPERTIES LABELS "integration"
+               ENVIRONMENT "${TBON_LSAN_OPTIONS}"
     DISCOVERY_TIMEOUT 30
 )

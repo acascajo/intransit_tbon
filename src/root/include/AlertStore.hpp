@@ -12,7 +12,8 @@ namespace tbon {
 
 namespace alert_store {
 
-inline constexpr int kSchemaVersion = 2;   
+
+inline constexpr int kSchemaVersion = 3;
 
 inline constexpr const char* kAlertKind   = "alert";
 inline constexpr const char* kSummaryKind = "summary";

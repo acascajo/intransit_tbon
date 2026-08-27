@@ -193,7 +193,7 @@ protected:
 
 
 
-TEST_F(PipelineTest, LeafSamplesReachTheRootAsAConsolidatedSummary) {
+TEST_F(PipelineTest, LeafSamplesReachTheRootAsWindowRowsWhilePassive) {
     RootNode    root(root_config());
     std::string error;
     ASSERT_TRUE(root.start(&error)) << error;
@@ -230,7 +230,9 @@ TEST_F(PipelineTest, LeafSamplesReachTheRootAsAConsolidatedSummary) {
 
     EXPECT_GT(mid.stats().child_samples, 0u);
     EXPECT_GT(mid.stats().windows_closed, 0u);
-    EXPECT_GT(mid.stats().reports_sent, 0u);
+    EXPECT_EQ(mid.stats().reports_sent, 0u)
+        << "warm-up does not consolidate: the corpus has to have the shape that "
+           "will later be scored";
 
     const auto records = read_records(alerts_);
     ASSERT_FALSE(records.empty()) << "the corpus is empty";
@@ -242,6 +244,13 @@ TEST_F(PipelineTest, LeafSamplesReachTheRootAsAConsolidatedSummary) {
     EXPECT_EQ(r["classification"], std::string(classification::kNormal))
         << "a passive intermediate classifies nothing during warm-up";
     EXPECT_LT(r["anomaly_score"].get<double>(), 0.0);
+    EXPECT_EQ(r["aggregation"], std::string(aggregation::kWindow))
+        << "the corpus a passive node writes is made of windows, one row each";
+
+    for (const json& record : records) {
+        EXPECT_EQ(record["aggregation"], std::string(aggregation::kWindow))
+            << "one shape per corpus, or the trainer will refuse it";
+    }
 
     for (const char* field : {"cpu_mean", "cpu_max", "cpu_min", "mem_mean",
                               "net_rx_mean", "net_tx_mean", "cpu_var", "mem_var"}) {

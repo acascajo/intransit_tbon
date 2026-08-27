@@ -63,8 +63,10 @@ bool worse(classification::Label a, classification::Label b) {
 }
 
 
-SummaryPacket consolidate(const std::vector<SummaryPacket>& windows,
-                          const std::string&                self_node_id) {
+}  // namespace
+
+SummaryPacket report::consolidate(const std::vector<SummaryPacket>& windows,
+                                  const std::string&                self_node_id) {
     SummaryPacket out;
     out.node_id        = self_node_id;
     out.classification = tbon::classification::kNormal;
@@ -116,10 +118,9 @@ SummaryPacket consolidate(const std::vector<SummaryPacket>& windows,
 
     out.timestamp_ms   = out.window_end_ms;
     out.classification = classification::to_string(worst);
+    out.aggregation    = tbon::aggregation::kReport;
     return out;
 }
-
-} // namespace
 
 
 IntermediateNode::IntermediateNode(const Config& cfg, std::unique_ptr<IMetricsSource> source)
@@ -283,9 +284,9 @@ void IntermediateNode::handle_child_message(const std::string& child_id, MsgType
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 aggregator_.add(folded);
-                if (label_of(*pkt) != classification::Label::NORMAL) {
-                    report_buffer_.push_back(*pkt);
-                }
+            }
+            if (label_of(*pkt) != classification::Label::NORMAL) {
+                raise_child_verdict(*pkt);
             }
             maybe_close_early();
             return;
@@ -401,6 +402,20 @@ std::optional<SummaryPacket> IntermediateNode::close_window(bool early) {
 }
 
 void IntermediateNode::dispatch(SummaryPacket summary) {
+
+    if (summary.child_count == 0) {
+        ++windows_childless_;
+        if (!childless_.exchange(true)) {
+            TBON_LOG_WARN("no child contributed to this window: reporting our own metrics "
+                          "unscored until one comes back");
+        }
+        send_up(summary, MsgType::SUMMARY, TcpClient::Priority::Normal);
+        return;
+    }
+    if (childless_.exchange(false)) {
+        TBON_LOG_INFO("a child is contributing again: windows are being scored once more");
+    }
+
     if (const auto result = pipeline_.run(summary)) {
         summary.anomaly_score  = result->score;
         summary.classification = classification::to_string(result->label);
@@ -413,24 +428,56 @@ void IntermediateNode::dispatch(SummaryPacket summary) {
         return;
     }
 
+    buffer_or_send(std::move(summary));
+}
+
+
+void IntermediateNode::buffer_or_send(SummaryPacket summary) {
+    if (!pipeline_.is_active()) {
+        send_up(summary, MsgType::SUMMARY, TcpClient::Priority::Normal);
+        return;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     report_buffer_.push_back(std::move(summary));
 }
 
+
+void IntermediateNode::raise_child_verdict(const SummaryPacket& child) {
+    if (!pipeline_.is_active()) {
+        send_up(child, MsgType::SUMMARY, TcpClient::Priority::Normal);
+        return;
+    }
+
+    const auto label = label_of(child);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (worse(label, child_verdict_)) child_verdict_ = label;
+    child_score_ = std::max(child_score_, child.anomaly_score);
+}
+
 std::optional<SummaryPacket> IntermediateNode::flush_report() {
     std::vector<SummaryPacket> windows;
+    auto   verdict       = classification::Label::NORMAL;
+    double verdict_score = -1.0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (report_buffer_.empty()) return std::nullopt;
         windows.swap(report_buffer_);
+        verdict        = child_verdict_;
+        verdict_score  = child_score_;
+        child_verdict_ = classification::Label::NORMAL;
+        child_score_   = -1.0;
     }
 
-    const SummaryPacket report = consolidate(windows, cfg_.node_id);
+    SummaryPacket consolidated = report::consolidate(windows, cfg_.node_id);
+    if (worse(verdict, label_of(consolidated))) {
+        consolidated.classification = classification::to_string(verdict);
+    }
+    consolidated.anomaly_score = std::max(consolidated.anomaly_score, verdict_score);
     ++reports_sent_;
     TBON_LOG_DEBUG("periodic report consolidating " << windows.size() << " window(s): "
-                   << report.classification);
-    send_up(report, MsgType::SUMMARY, TcpClient::Priority::Normal);
-    return report;
+                   << consolidated.classification);
+    send_up(consolidated, MsgType::SUMMARY, TcpClient::Priority::Normal);
+    return consolidated;
 }
 
 void IntermediateNode::send_up(const SummaryPacket& summary, MsgType type,
@@ -462,10 +509,13 @@ bool IntermediateNode::apply_model(const std::string& model_payload) {
         return false;
     }
 
-    if (pipeline_.load_model(pkt->onnx_bytes, &reason)) {
+    if (pipeline_.load_model(pkt->onnx_bytes, pkt->version, &reason)) {
         ++models_applied_;
         TBON_LOG_INFO("model " << pkt->version << " loaded (" << pkt->onnx_bytes.size()
                       << " bytes)");
+    } else if (pipeline_.is_active()) {
+        TBON_LOG_ERROR("model " << pkt->version << " rejected, still scoring with model "
+                       << pipeline_.model_version() << ": " << reason);
     } else {
         TBON_LOG_WARN("model " << pkt->version << " received but not loaded: " << reason);
     }
@@ -500,7 +550,8 @@ IntermediateNode::Stats IntermediateNode::stats() const {
     out.unexpected       = unexpected_.load();
     out.windows_closed   = windows_closed_.load();
     out.windows_early    = windows_early_.load();
-    out.windows_empty    = windows_empty_.load();
+    out.windows_empty     = windows_empty_.load();
+    out.windows_childless = windows_childless_.load();
     out.local_discarded  = local_discarded_.load();
     out.alerts_forwarded = alerts_forwarded_.load();
     out.reports_sent     = reports_sent_.load();
