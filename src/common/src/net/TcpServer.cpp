@@ -12,6 +12,26 @@
 #include <utility>
 
 namespace tbon {
+
+constexpr char kHelloSeparator = 10; 
+
+std::string net::hello_payload(const std::string& node_id, const std::string& vocabulary) {
+    if (vocabulary.empty()) return node_id;
+    return node_id + kHelloSeparator + vocabulary;
+}
+
+void net::split_hello(const std::string& payload, std::string& node_id,
+                      std::string& vocabulary) {
+    const auto cut = payload.find(kHelloSeparator);
+    if (cut == std::string::npos) {
+        node_id = payload;
+        vocabulary.clear();
+        return;
+    }
+    node_id    = payload.substr(0, cut);
+    vocabulary = payload.substr(cut + 1);
+}
+
 namespace {
 
 namespace asio = boost::asio;
@@ -506,11 +526,19 @@ bool TcpServer::Impl::Session::drain() {
                              framing::name(frame.type) + ", expected HELLO");
                         return false;
                     }
-                    if (frame.payload.empty()) {
+                    std::string vocabulary;
+                    net::split_hello(frame.payload, child_id_, vocabulary);
+                    if (child_id_.empty()) {
                         fail("HELLO from " + remote_ + " carries an empty node_id");
                         return false;
                     }
-                    child_id_   = frame.payload;
+                    const std::string& expected = server->options().vocabulary;
+                    if (!expected.empty() && vocabulary != expected) {
+                        fail("child '" + child_id_ + "' declares metrics vocabulary '" +
+                             (vocabulary.empty() ? std::string("<none>") : vocabulary) +
+                             "', this node speaks '" + expected + "'");
+                        return false;
+                    }
                     hello_done_ = true;
                     server->register_child(child_id_, shared_from_this(), remote_);
                     break;

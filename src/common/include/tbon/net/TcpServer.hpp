@@ -5,12 +5,22 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace tbon {
+
+namespace net {
+
+std::string hello_payload(const std::string& node_id, const std::string& vocabulary);
+void        split_hello(const std::string& payload, std::string& node_id,
+                        std::string& vocabulary);
+
+} // namespace net
+
 
 struct ServerOptions {
     uint16_t port = 9000;
@@ -23,6 +33,8 @@ struct ServerOptions {
 
     // 0 -> sin límite.
     std::size_t max_connections = 0;
+
+    std::string vocabulary;
 };
 
 

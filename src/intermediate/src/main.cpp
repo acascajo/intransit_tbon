@@ -1,5 +1,6 @@
 #include "IntermediateNode.hpp"
 #include <tbon/metrics/ProcMetricsSource.hpp>
+#include <tbon/metrics/Vocabulary.hpp>
 #include <tbon/util/Config.hpp>
 #include <tbon/util/Logger.hpp>
 #include <iostream>
@@ -21,8 +22,14 @@ int main(int argc, char* argv[]) {
         tbon::Logger::warn("logging to file disabled: " + error);
     }
 
-    auto source = std::make_unique<tbon::ProcMetricsSource>(cfg->net_iface);
-    tbon::IntermediateNode node(*cfg, std::move(source));
+    const auto vocab = tbon::Vocabulary::from_file(cfg->metrics_path, &error);
+    if (!vocab) {
+        std::cerr << "tbon-intermediate: " << error << std::endl;
+        return 1;
+    }
+
+    auto source = std::make_unique<tbon::ProcMetricsSource>(*vocab, cfg->net_iface);
+    tbon::IntermediateNode node(*cfg, *vocab, std::move(source));
     if (!node.start(&error)) {
         std::cerr << "tbon-intermediate: " << error << "\n";
         return 1;

@@ -1,5 +1,6 @@
 #pragma once
 #include "Aggregator.hpp"
+#include <tbon/metrics/Vocabulary.hpp>
 #include "InferencePipeline.hpp"
 
 #include <tbon/metrics/IMetricsSource.hpp>
@@ -18,16 +19,10 @@
 
 namespace tbon {
 
-// The periodic report, as pure arithmetic over the windows of a period. Means
-// are averaged window by window with equal weight, peaks are maxima of maxima
-// and minima of minima, and the verdict is the worst of the period with its
-// highest score: averaging either would let a WARNING dissolve into half an hour
-// of quiet. Variances are averaged rather than recomputed, because cpu_var means
-// "spread between the nodes of the subtree" and taking the variance of the window
-// means would turn it into "spread over time" under the same name.
 namespace report {
 
-SummaryPacket consolidate(const std::vector<SummaryPacket>& windows,
+SummaryPacket consolidate(const Vocabulary&                 vocab,
+                          const std::vector<SummaryPacket>& windows,
                           const std::string&                self_node_id);
 
 } // namespace report
@@ -52,7 +47,8 @@ public:
         uint64_t model_requests     = 0;   
     };
 
-    IntermediateNode(const Config& cfg, std::unique_ptr<IMetricsSource> source);
+    IntermediateNode(const Config& cfg, Vocabulary vocab,
+                     std::unique_ptr<IMetricsSource> source);
     ~IntermediateNode();
 
     IntermediateNode(const IntermediateNode&)            = delete;
@@ -75,6 +71,7 @@ public:
 
     uint16_t           listen_port() const;
     Stats              stats() const;
+    const Vocabulary&  vocabulary() const { return vocab_; }
     Aggregator&        aggregator() { return aggregator_; }
     InferencePipeline& pipeline()   { return pipeline_; }
     std::size_t        buffered_reports() const;
@@ -98,7 +95,9 @@ private:
     long long now_ms() const;
 
     Config                          cfg_;
+    Vocabulary                      vocab_;
     std::unique_ptr<IMetricsSource> source_;
+    MetricSample                    sample_;   // reused, so values allocates once
     boost::asio::io_context         ioc_;
     boost::asio::steady_timer       window_timer_;
     boost::asio::steady_timer       report_timer_;

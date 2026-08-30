@@ -1,5 +1,6 @@
 #pragma once
 #include "AlertStore.hpp"
+#include <tbon/metrics/Vocabulary.hpp>
 
 #include <tbon/net/TcpServer.hpp>
 #include <tbon/util/Config.hpp>
@@ -26,7 +27,7 @@ public:
         uint64_t model_requests     = 0;   
     };
 
-    explicit RootNode(const Config& cfg);
+    RootNode(const Config& cfg, Vocabulary vocab);
     ~RootNode();
 
     RootNode(const RootNode&)            = delete;
@@ -45,7 +46,8 @@ public:
 
     uint16_t    listen_port() const;
     Stats       stats() const;
-    AlertStore& store() { return store_; }
+    AlertStore&       store() { return store_; }
+    const Vocabulary& vocabulary() const { return vocab_; }
 
 private:
     void route(const std::string& child_id, const SummaryPacket& pkt, MsgType type);
@@ -53,6 +55,7 @@ private:
     void await_hangup();
 
     Config                  cfg_;
+    Vocabulary              vocab_;
     boost::asio::io_context ioc_;
     boost::asio::signal_set signals_;
     boost::asio::signal_set hangup_;

@@ -16,6 +16,7 @@ endif()
 # ── Unit tests ─────────────────────────────────────────────────────────────────
 add_executable(tbon_unit_tests
     unit/test_metrics.cpp
+    unit/test_vocabulary.cpp
     unit/test_aggregator.cpp
     unit/test_config.cpp
     unit/test_framing.cpp
@@ -33,6 +34,7 @@ add_executable(tbon_unit_tests
 )
 
 target_include_directories(tbon_unit_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/src/leaf/include
     ${CMAKE_SOURCE_DIR}/src/root/include
     ${CMAKE_SOURCE_DIR}/src/intermediate/include
@@ -47,6 +49,7 @@ target_link_libraries(tbon_unit_tests
 
 target_compile_definitions(tbon_unit_tests PRIVATE
     TBON_CONFIG_DIR="${CMAKE_SOURCE_DIR}/config"
+    TBON_SYSTEM_METRICS="${CMAKE_SOURCE_DIR}/config/metrics.json"
 )
 
 target_compile_options(tbon_unit_tests PRIVATE
@@ -68,6 +71,7 @@ add_executable(tbon_integration_tests
 )
 
 target_include_directories(tbon_integration_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/src/root/include
     ${CMAKE_SOURCE_DIR}/src/intermediate/include
     ${CMAKE_SOURCE_DIR}/src/leaf/include
@@ -87,11 +91,14 @@ add_custom_command(
     OUTPUT  "${TBON_FIXTURE_DIR}/.stamp"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${TBON_FIXTURE_DIR}"
     COMMAND ${CMAKE_COMMAND} -E rm -f "${TBON_FIXTURE_DIR}/expected.json"
-    COMMAND sh -c "python3 '${TBON_FIXTURE_SCRIPT}' '${CMAKE_SOURCE_DIR}/python' '${TBON_FIXTURE_DIR}' > '${TBON_FIXTURE_DIR}/generate.log' 2>&1 || true"
+    COMMAND sh -c "python3 '${TBON_FIXTURE_SCRIPT}' '${CMAKE_SOURCE_DIR}/python' '${TBON_FIXTURE_DIR}' '${CMAKE_SOURCE_DIR}' > '${TBON_FIXTURE_DIR}/generate.log' 2>&1 || true"
     COMMAND ${CMAKE_COMMAND} -E touch "${TBON_FIXTURE_DIR}/.stamp"
     DEPENDS "${TBON_FIXTURE_SCRIPT}"
             "${CMAKE_SOURCE_DIR}/python/eif_trainer.py"
             "${CMAKE_SOURCE_DIR}/python/onnx_exporter.py"
+            "${CMAKE_SOURCE_DIR}/python/vocabulary.py"
+            "${CMAKE_SOURCE_DIR}/config/metrics.json"
+            "${CMAKE_SOURCE_DIR}/examples/plant/metrics-plant.json"
     COMMENT "Training and exporting the round-trip model fixtures"
     VERBATIM
 )
@@ -100,6 +107,8 @@ add_dependencies(tbon_integration_tests tbon_model_fixtures)
 
 target_compile_definitions(tbon_integration_tests PRIVATE
     TBON_FIXTURE_DIR="${TBON_FIXTURE_DIR}"
+    TBON_PLANT_METRICS="${CMAKE_SOURCE_DIR}/examples/plant/metrics-plant.json"
+    TBON_SYSTEM_METRICS="${CMAKE_SOURCE_DIR}/config/metrics.json"
 )
 
 target_compile_options(tbon_integration_tests PRIVATE

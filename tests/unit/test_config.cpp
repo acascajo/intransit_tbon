@@ -25,16 +25,14 @@ namespace {
 json minimal_leaf() {
     return json{{"node_id", "leaf-01"},
                 {"parent_host", "10.0.0.1"},
-                {"parent_port", 9000},
-                {"net_max_bps", 1000000000}};
+                {"parent_port", 9000}};
 }
 
 json minimal_intermediate() {
     return json{{"node_id", "intermediate-01"},
                 {"parent_host", "10.0.0.1"},
                 {"parent_port", 9000},
-                {"expected_children", 4},
-                {"net_max_bps", 1000000000}};
+                {"expected_children", 4}};
 }
 
 json minimal_root() {
@@ -81,7 +79,6 @@ TEST(Config, ReadsEveryFieldOfAFullConfiguration) {
         {"parent_port", 9100},
         {"listen_port", 9200},
         {"net_iface", "eth1"},
-        {"net_max_bps", 10000000000},
         {"sample_interval_ms", 250},
         {"expected_children", 8},
         {"window_timeout_ms", 1500},
@@ -211,34 +208,28 @@ TEST(Config, RejectsAMissingParentOnALeaf) {
     EXPECT_MENTIONS(reject(j, NodeRole::Leaf), "parent_port");
 }
 
-TEST(Config, RejectsAMissingNetMaxBpsOnALeaf) {
+TEST(Config, ReadsTheMetricsPath) {
     json j = minimal_leaf();
-    j.erase("net_max_bps");
-    const std::string error = reject(j, NodeRole::Leaf);
-    EXPECT_MENTIONS(error, "net_max_bps");
-    EXPECT_MENTIONS(error, "required");
+    j["metrics_path"] = "/etc/tbon/metrics.json";
+    EXPECT_EQ(accept(j, NodeRole::Leaf).metrics_path, "/etc/tbon/metrics.json");
 }
 
-TEST(Config, RejectsANetMaxBpsThatCannotBeARate) {
-    EXPECT_MENTIONS(reject_leaf_with("net_max_bps", 0), "net_max_bps");
-    EXPECT_MENTIONS(reject_leaf_with("net_max_bps", -1000), "net_max_bps");
-    EXPECT_MENTIONS(reject_leaf_with("net_max_bps", "1Gbps"), "net_max_bps");
+TEST(Config, DefaultsTheMetricsPathWhenTheFileOmitsIt) {
+    EXPECT_EQ(accept(minimal_leaf(), NodeRole::Leaf).metrics_path, "config/metrics.json");
 }
 
-TEST(Config, ReadsANetMaxBpsBeyondThirtyTwoBits) {
-    json j = minimal_leaf();
-    j["net_max_bps"] = 10000000000LL;   // 10 Gbit/s
-    EXPECT_EQ(accept(j, NodeRole::Leaf).net_max_bps, 10000000000LL);
-}
-
-TEST(Config, AcceptsARootWithoutANetMaxBps) {
-    EXPECT_EQ(accept(minimal_root(), NodeRole::Root).net_max_bps, 0);
-}
-
-TEST(Config, RejectsAnIntermediateWithoutANetMaxBps) {
-    json j = minimal_intermediate();
-    j.erase("net_max_bps");
-    EXPECT_MENTIONS(reject(j, NodeRole::Intermediate), "net_max_bps");
+// Retired, not ignored: the ceiling moved to the vocabulary, and a leftover
+// field here would leave the operator believing the scale is still configured
+// per node.
+TEST(Config, RefusesTheRetiredCeilingField) {
+    const char* retired = "net_max_bps";
+    for (const auto role : {NodeRole::Leaf, NodeRole::Intermediate, NodeRole::Root}) {
+        json j = role == NodeRole::Root ? minimal_root()
+                                        : (role == NodeRole::Leaf ? minimal_leaf()
+                                                                  : minimal_intermediate());
+        j[retired] = 1000000000LL;
+        EXPECT_MENTIONS(reject(j, role), retired);
+    }
 }
 
 TEST(Config, RejectsAMissingParentOnAnIntermediate) {
@@ -444,8 +435,7 @@ TEST(ConfigFile, AcceptsCommentsInAConfigFile) {
                                         "  // the node this file belongs to\n"
                                         "  \"node_id\": \"leaf-09\",\n"
                                         "  \"parent_host\": \"10.0.0.1\",\n"
-                                        "  \"parent_port\": 9000, /* inline */\n"
-                                        "  \"net_max_bps\": 1000000000\n"
+                                        "  \"parent_port\": 9000 /* inline */\n"
                                         "}\n");
     std::string error;
     const auto cfg = Config::from_file(path, NodeRole::Leaf, &error);

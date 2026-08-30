@@ -1,16 +1,19 @@
 #pragma once
 #include <tbon/data/Packet.hpp>
+#include <tbon/metrics/Vocabulary.hpp>
 #include <tbon/util/Config.hpp>
 
 #include <cstddef>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace tbon {
 
+
 class Aggregator {
 public:
-    explicit Aggregator(const Config& cfg);
+    Aggregator(const Config& cfg, const Vocabulary& vocab);
 
     void add(const LeafPacket& pkt);
 
@@ -30,18 +33,22 @@ public:
     void reset();
 
 private:
-    struct Accumulator {
-        double cpu = 0.0, mem = 0.0, net_rx = 0.0, net_tx = 0.0;
-        std::size_t count = 0;
 
-        void add(const LeafPacket& pkt);
-        bool mean(double& cpu_out, double& mem_out,
-                  double& rx_out, double& tx_out) const;
+    struct Accumulator {
+        std::vector<double> sums;
+        std::size_t         count = 0;
+
+        void add(const LeafPacket& pkt, std::size_t metrics);
+        bool mean(std::vector<double>& out) const;
     };
 
+    const Vocabulary*                  vocab_;
     std::map<std::string, Accumulator> children_;
     Accumulator                        local_;
     std::size_t                        samples_ = 0;
+
+    std::vector<double>              node_mean_;
+    std::vector<std::vector<double>> columns_;
 };
 
 } // namespace tbon

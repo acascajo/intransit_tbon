@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "support/Metrics.hpp"
+
 #include <tbon/data/Packet.hpp>
 #include <tbon/net/Framing.hpp>
 #include <tbon/net/TcpClient.hpp>
@@ -118,13 +120,14 @@ ServerOptions server_options(uint16_t port = 0) {
 
 std::string leaf_payload(const std::string& node_id, double cpu) {
     LeafPacket packet;
+    packet.values.assign(tsup::sys().size(), 0.0);
     packet.node_id      = node_id;
     packet.timestamp_ms = 1700000000000LL;
-    packet.cpu          = cpu;
-    packet.mem          = 0.5;
-    packet.net_rx       = 0.25;
-    packet.net_tx       = 0.125;
-    return packet.to_string();
+    packet.values[tsup::CPU] = cpu;
+    packet.values[tsup::MEM] = 0.5;
+    packet.values[tsup::RX]  = 0.25;
+    packet.values[tsup::TX]  = 0.125;
+    return packet.to_string(tsup::sys());
 }
 
 std::string raw_frame(uint8_t type, const std::string& body, uint32_t declared_length) {
@@ -206,9 +209,9 @@ TEST_F(TcpFixture, DeliversALeafPacketToTheServer) {
     EXPECT_EQ(items[0].payload, payload);
 
     std::string error;
-    const auto parsed = LeafPacket::from_string(items[0].payload, &error);
+    const auto parsed = LeafPacket::from_string(items[0].payload, tsup::sys(), &error);
     ASSERT_TRUE(parsed.has_value()) << error;
-    EXPECT_DOUBLE_EQ(parsed->cpu, 0.75);
+    EXPECT_DOUBLE_EQ(parsed->values[tsup::CPU], 0.75);
 
     EXPECT_EQ(client.stats().sent, 1u);
     EXPECT_EQ(client.stats().dropped, 0u);

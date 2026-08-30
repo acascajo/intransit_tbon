@@ -21,28 +21,6 @@ double clamp01(double value) {
     return value;
 }
 
-bool finite_stats(const SummaryPacket& s) {
-    return std::isfinite(s.cpu_mean) && std::isfinite(s.cpu_max) && std::isfinite(s.cpu_min) &&
-           std::isfinite(s.mem_mean) && std::isfinite(s.mem_max) && std::isfinite(s.mem_min) &&
-           std::isfinite(s.net_rx_mean) && std::isfinite(s.net_rx_max) &&
-           std::isfinite(s.net_rx_min) && std::isfinite(s.net_tx_mean) &&
-           std::isfinite(s.net_tx_max) && std::isfinite(s.net_tx_min) &&
-           std::isfinite(s.cpu_var) && std::isfinite(s.mem_var);
-}
-
-void clamp_stats(SummaryPacket& s) {
-    s.cpu_mean = clamp01(s.cpu_mean); s.cpu_max = clamp01(s.cpu_max); s.cpu_min = clamp01(s.cpu_min);
-    s.mem_mean = clamp01(s.mem_mean); s.mem_max = clamp01(s.mem_max); s.mem_min = clamp01(s.mem_min);
-    s.net_rx_mean = clamp01(s.net_rx_mean);
-    s.net_rx_max  = clamp01(s.net_rx_max);
-    s.net_rx_min  = clamp01(s.net_rx_min);
-    s.net_tx_mean = clamp01(s.net_tx_mean);
-    s.net_tx_max  = clamp01(s.net_tx_max);
-    s.net_tx_min  = clamp01(s.net_tx_min);
-    s.cpu_var = clamp01(s.cpu_var);
-    s.mem_var = clamp01(s.mem_var);
-}
-
 bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string* error) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) {
@@ -85,64 +63,60 @@ std::string metadata_entry(const Ort::ModelMetadata& metadata, const char* key,
 } // namespace
 
 
-
 struct InferencePipeline::Session {
 #ifdef TBON_WITH_ONNX
-    Ort::SessionOptions          options;
-    Ort::Session                 session{nullptr};
-    Ort::MemoryInfo              memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,
-                                                                     OrtMemTypeDefault);
-    std::string                  input_name;
-    std::vector<const char*>     input_names;
-    std::vector<const char*>     output_names{model_contract::kScoreOutput};
-    std::vector<float>           input{std::vector<float>(features::kCount, 0.0f)};
+    Ort::SessionOptions      options;
+    Ort::Session             session{nullptr};
+    Ort::MemoryInfo          memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,
+                                                                 OrtMemTypeDefault);
+    std::string              input_name;
+    std::vector<const char*> input_names;
+    std::vector<const char*> output_names{model_contract::kScoreOutput};
+    std::vector<float>       input;
+    Ort::RunOptions          run{nullptr};
 #endif
     std::string version;
     double      scale = 0.0;
 };
 
 
-const std::array<const char*, features::kCount>& features::names() {
-    static const std::array<const char*, features::kCount> kNames{
-        "cpu_mean", "cpu_max", "cpu_min",
-        "mem_mean", "mem_max", "mem_min",
-        "net_rx_mean", "net_tx_mean",
-        "cpu_change_per_s", "mem_change_per_s",
-        "cpu_var", "mem_var",
-        "cpu_mem_ratio",
-    };
-    return kNames;
-}
-
-std::string features::names_csv() {
-    std::string out;
-    for (const char* name : names()) {
-        if (!out.empty()) out.push_back(',');
-        out += name;
-    }
-    return out;
-}
-
-std::array<double, features::kCount> features::extract(const SummaryPacket& s,
-                                                       const Previous&      prev) {
+void features::extract(const Vocabulary& vocab, const SummaryPacket& s, const Previous& prev,
+                       std::vector<double>& out) {
+    const auto& plan = vocab.feature_plan();
+    out.resize(plan.size());
 
     const double elapsed_s = prev.valid
                                  ? static_cast<double>(s.window_end_ms - prev.window_end_ms) / 1000.0
                                  : 0.0;
-    const bool   usable    = prev.valid && elapsed_s > 0.0;
+    const bool usable = prev.valid && elapsed_s > 0.0 &&
+                        prev.values.size() == s.values.size();
 
-    const double cpu_change = usable ? (s.cpu_mean - prev.cpu_mean) / elapsed_s : 0.0;
-    const double mem_change = usable ? (s.mem_mean - prev.mem_mean) / elapsed_s : 0.0;
-
-
-    return std::array<double, features::kCount>{
-        s.cpu_mean, s.cpu_max, s.cpu_min,
-        s.mem_mean, s.mem_max, s.mem_min,
-        s.net_rx_mean, s.net_tx_mean,
-        cpu_change, mem_change,
-        s.cpu_var, s.mem_var,
-        s.cpu_mean / std::max(s.mem_mean, kRatioEpsilon),
-    };
+    for (std::size_t k = 0; k < plan.size(); ++k) {
+        const auto& op = plan[k];
+        switch (op.kind) {
+            case FeatureOp::Kind::Value:
+                out[k] = op.a < s.values.size() ? s.values[op.a] : 0.0;
+                break;
+            case FeatureOp::Kind::Max:
+                out[k] = op.a < s.maxima.size() ? s.maxima[op.a] : 0.0;
+                break;
+            case FeatureOp::Kind::Min:
+                out[k] = op.a < s.minima.size() ? s.minima[op.a] : 0.0;
+                break;
+            case FeatureOp::Kind::ChangeRate:
+                out[k] = usable ? (s.values[op.a] - prev.values[op.a]) / elapsed_s : 0.0;
+                break;
+            case FeatureOp::Kind::Variance:
+                out[k] = op.a < s.variances.size() ? s.variances[op.a] : 0.0;
+                break;
+            case FeatureOp::Kind::Ratio: {
+                const double numerator   = op.a < s.values.size() ? s.values[op.a] : 0.0;
+                const double denominator = op.b < s.values.size() ? s.values[op.b] : 0.0;
+                out[k] = numerator / std::max(denominator, Vocabulary::kRatioEpsilon);
+                break;
+            }
+        }
+    }
 }
 
 double model_contract::score_from_decision(double decision, double scale) {
@@ -151,21 +125,35 @@ double model_contract::score_from_decision(double decision, double scale) {
 }
 
 
-InferencePipeline::InferencePipeline(const Config& cfg)
-    : theta_warning_(cfg.theta_warning), theta_alert_(cfg.theta_alert) {}
+InferencePipeline::InferencePipeline(const Config& cfg, const Vocabulary& vocab)
+    : vocab_(&vocab), theta_warning_(cfg.theta_warning), theta_alert_(cfg.theta_alert) {
+    scratch_.reserve(vocab.feature_count());
+}
 
 InferencePipeline::~InferencePipeline() = default;
 
-bool InferencePipeline::preprocess(SummaryPacket& summary, std::string* reason) {
+bool InferencePipeline::preprocess(const Vocabulary& vocab, SummaryPacket& summary,
+                                   std::string* reason) {
     if (reason) reason->clear();
 
     if (summary.node_id.empty()) {
         if (reason) *reason = "summary without a node_id";
         return false;
     }
-    if (!finite_stats(summary)) {
-        if (reason) *reason = "summary carries a non-finite statistic";
+    if (summary.values.size() != vocab.size() || summary.maxima.size() != vocab.size() ||
+        summary.minima.size() != vocab.size() || summary.variances.size() != vocab.size()) {
+        if (reason) {
+            *reason = "summary carries " + std::to_string(summary.values.size()) +
+                      " metric(s), the vocabulary declares " + std::to_string(vocab.size());
+        }
         return false;
+    }
+    for (std::size_t i = 0; i < vocab.size(); ++i) {
+        if (!std::isfinite(summary.values[i]) || !std::isfinite(summary.maxima[i]) ||
+            !std::isfinite(summary.minima[i]) || !std::isfinite(summary.variances[i])) {
+            if (reason) *reason = "summary carries a non-finite statistic";
+            return false;
+        }
     }
     if (summary.window_end_ms < summary.window_start_ms) {
         if (reason) *reason = "aggregation window ends before it starts";
@@ -175,33 +163,39 @@ bool InferencePipeline::preprocess(SummaryPacket& summary, std::string* reason) 
         if (reason) *reason = "negative child_count";
         return false;
     }
+    if (summary.population < summary.child_count) {
+        if (reason) *reason = "a population smaller than the number of children";
+        return false;
+    }
 
-
-    clamp_stats(summary);
+    for (std::size_t i = 0; i < vocab.size(); ++i) {
+        summary.values[i]    = clamp01(summary.values[i]);
+        summary.maxima[i]    = clamp01(summary.maxima[i]);
+        summary.minima[i]    = clamp01(summary.minima[i]);
+        summary.variances[i] = clamp01(summary.variances[i]);
+    }
     return true;
 }
 
-std::array<double, features::kCount>
-InferencePipeline::features_locked(const SummaryPacket& summary) const {
-    features::Previous prev;
+void InferencePipeline::features_locked(const SummaryPacket& summary,
+                                        std::vector<double>& out) const {
+    static const features::Previous kNone;
     const auto it = history_.find(summary.node_id);
-    if (it != history_.end()) prev = it->second;
-    return features::extract(summary, prev);
+    features::extract(*vocab_, summary, it != history_.end() ? it->second : kNone, out);
 }
 
-std::array<double, features::kCount>
-InferencePipeline::build_features(const SummaryPacket& summary) const {
+std::vector<double> InferencePipeline::build_features(const SummaryPacket& summary) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return features_locked(summary);
+    std::vector<double>         out;
+    features_locked(summary, out);
+    return out;
 }
 
 void InferencePipeline::remember_locked(const SummaryPacket& summary) {
-    features::Previous prev;
+    auto& prev = history_[summary.node_id];
     prev.valid         = true;
-    prev.cpu_mean      = summary.cpu_mean;
-    prev.mem_mean      = summary.mem_mean;
+    prev.values        = summary.values;
     prev.window_end_ms = summary.window_end_ms;
-    history_[summary.node_id] = prev;
 }
 
 void InferencePipeline::remember(const SummaryPacket& summary) {
@@ -233,26 +227,24 @@ std::string InferencePipeline::model_version() const {
 std::optional<InferenceResult> InferencePipeline::run(const SummaryPacket& summary) {
     SummaryPacket staged = summary;
     std::string   reason;
-    if (!preprocess(staged, &reason)) {
+    if (!preprocess(*vocab_, staged, &reason)) {
         TBON_LOG_WARN("inference skipped: " << reason);
         return std::nullopt;
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
 
-
-    const auto vector = features_locked(staged);
+    features_locked(staged, scratch_);
     remember_locked(staged);
 
     if (!session_) return std::nullopt;
 
-    const auto score = score_locked(vector);
+    const auto score = score_locked(scratch_);
     if (!score) return std::nullopt;
     return InferenceResult{*score, classify(*score)};
 }
 
-std::optional<double>
-InferencePipeline::score(const std::array<double, features::kCount>& vector) const {
+std::optional<double> InferencePipeline::score(const std::vector<double>& vector) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return score_locked(vector);
 }
@@ -260,18 +252,19 @@ InferencePipeline::score(const std::array<double, features::kCount>& vector) con
 
 #ifdef TBON_WITH_ONNX
 
-std::optional<double>
-InferencePipeline::score_session(Session& s, const std::array<double, features::kCount>& vector) {
-    for (std::size_t i = 0; i < features::kCount; ++i) {
+std::optional<double> InferencePipeline::score_session(Session& s,
+                                                       const std::vector<double>& vector) {
+    if (vector.size() != s.input.size()) return std::nullopt;
+    for (std::size_t i = 0; i < vector.size(); ++i) {
         s.input[i] = static_cast<float>(vector[i]);
     }
 
-    const int64_t shape[2] = {1, static_cast<int64_t>(features::kCount)};
+    const int64_t shape[2] = {1, static_cast<int64_t>(s.input.size())};
     try {
         auto tensor = Ort::Value::CreateTensor<float>(s.memory, s.input.data(), s.input.size(),
                                                       shape, 2);
 
-        auto outputs = s.session.Run(Ort::RunOptions{nullptr}, s.input_names.data(), &tensor, 1,
+        auto outputs = s.session.Run(s.run, s.input_names.data(), &tensor, 1,
                                      s.output_names.data(), 1);
         if (outputs.size() != 1 || !outputs[0].IsTensor()) return std::nullopt;
 
@@ -287,16 +280,14 @@ InferencePipeline::score_session(Session& s, const std::array<double, features::
     }
 }
 
-std::optional<double>
-InferencePipeline::score_locked(const std::array<double, features::kCount>& vector) const {
+std::optional<double> InferencePipeline::score_locked(const std::vector<double>& vector) const {
     if (!session_) return std::nullopt;
     return score_session(*session_, vector);
 }
 
 std::unique_ptr<InferencePipeline::Session>
 InferencePipeline::build_session(const std::vector<uint8_t>& onnx_bytes,
-                                 const std::string&          version,
-                                 std::string*                error) {
+                                 const std::string& version, std::string* error) {
     auto set_error = [error](const std::string& reason) -> std::unique_ptr<Session> {
         if (error) *error = reason;
         return nullptr;
@@ -304,8 +295,11 @@ InferencePipeline::build_session(const std::vector<uint8_t>& onnx_bytes,
 
     if (onnx_bytes.empty()) return set_error("the model payload is empty");
 
+    const std::size_t width = vocab_->feature_count();
+
     auto staged = std::make_unique<Session>();
     staged->version = version;
+    staged->input.assign(width, 0.0f);
     staged->options.SetIntraOpNumThreads(1);
     staged->options.SetInterOpNumThreads(1);
     staged->options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
@@ -333,10 +327,10 @@ InferencePipeline::build_session(const std::vector<uint8_t>& onnx_bytes,
             return set_error("the model input has rank " + std::to_string(shape.size()) +
                              ", expected a 2-D [batch, feature] tensor");
         }
-        if (shape[1] != static_cast<int64_t>(features::kCount)) {
+        if (shape[1] != static_cast<int64_t>(width)) {
             return set_error("the model expects " + std::to_string(shape[1]) +
-                             " features, but this build produces " +
-                             std::to_string(features::kCount));
+                             " features, but this vocabulary produces " +
+                             std::to_string(width));
         }
         if (staged->session.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetElementType() !=
             ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
@@ -357,7 +351,7 @@ InferencePipeline::build_session(const std::vector<uint8_t>& onnx_bytes,
                              "' output, so its scoring convention is unknown");
         }
 
-
+      
         const auto metadata   = staged->session.GetModelMetadata();
         const auto convention = metadata_entry(metadata, model_contract::kMetaConvention,
                                                allocator);
@@ -367,9 +361,17 @@ InferencePipeline::build_session(const std::vector<uint8_t>& onnx_bytes,
         }
 
         const auto declared = metadata_entry(metadata, model_contract::kMetaFeatures, allocator);
-        if (declared != features::names_csv()) {
+        if (declared != vocab_->feature_names_csv()) {
             return set_error("the model was trained on features [" + declared +
-                             "], this build produces [" + features::names_csv() + "]");
+                             "], this vocabulary produces [" + vocab_->feature_names_csv() + "]");
+        }
+
+
+        const auto trained_on = metadata_entry(metadata, model_contract::kMetaVocabulary,
+                                               allocator);
+        if (trained_on != vocab_->id()) {
+            return set_error("the model was trained on metrics vocabulary '" + trained_on +
+                             "', this node loaded '" + vocab_->id() + "' (" + vocab_->name() + ")");
         }
 
         const auto scale = metadata_entry(metadata, model_contract::kMetaScale, allocator);
@@ -396,7 +398,8 @@ InferencePipeline::build_session(const std::vector<uint8_t>& onnx_bytes,
 
 
 
-    if (!score_session(*staged, std::array<double, features::kCount>{})) {
+    const std::vector<double> probe(width, 0.0);
+    if (!score_session(*staged, probe)) {
         return set_error("the model loaded but could not score a probe vector");
     }
 
@@ -405,13 +408,11 @@ InferencePipeline::build_session(const std::vector<uint8_t>& onnx_bytes,
 
 #else   // !TBON_WITH_ONNX
 
-std::optional<double>
-InferencePipeline::score_session(Session&, const std::array<double, features::kCount>&) {
+std::optional<double> InferencePipeline::score_session(Session&, const std::vector<double>&) {
     return std::nullopt;
 }
 
-std::optional<double>
-InferencePipeline::score_locked(const std::array<double, features::kCount>&) const {
+std::optional<double> InferencePipeline::score_locked(const std::vector<double>&) const {
     return std::nullopt;
 }
 

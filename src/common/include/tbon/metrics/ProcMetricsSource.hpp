@@ -1,6 +1,8 @@
 #pragma once
 #include "IMetricsSource.hpp"
+#include "Vocabulary.hpp"
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -26,14 +28,24 @@ bool mem_usage(std::string_view proc_meminfo, double& fraction);
 
 bool net_counters(std::string_view proc_net_dev, std::string_view iface, NetCounters& out);
 
+std::optional<long long> parse_link_speed_mbps(std::string_view text);
+
+std::optional<std::string> link_speed_advice(double ceiling_bytes_per_s,
+                                             long long link_speed_mbps);
+
 } // namespace proc_parse
 
 
 class ProcMetricsSource final : public IMetricsSource {
 public:
 
-    explicit ProcMetricsSource(std::string net_iface = "",
-                               std::string proc_root = "/proc");
+
+    explicit ProcMetricsSource(const Vocabulary& vocab,
+                               std::string       net_iface = "",
+                               std::string       proc_root = "/proc",
+                               std::string       sys_root  = "/sys");
+
+    bool usable() const noexcept { return usable_; }
 
     bool read(MetricSample& out) override;
     std::string name() const override { return "proc"; }
@@ -48,6 +60,9 @@ public:
     void set_clock(ClockFn clock);
 
 private:
+    bool        usable_  = false;
+    std::size_t metrics_ = 0;
+    std::size_t i_cpu_ = 0, i_mem_ = 0, i_rx_ = 0, i_tx_ = 0;
     std::string iface_;
     std::string stat_path_;
     std::string meminfo_path_;
@@ -65,6 +80,8 @@ private:
     std::string buf_;        
     std::string last_error_;
     bool        error_is_priming_ = false;
+
+    void advise_on_link_speed(const Vocabulary& vocab, const std::string& sys_root);
 
     bool read_cpu(double& cpu_fraction);
     bool read_mem(double& mem_fraction);

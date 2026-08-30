@@ -1,5 +1,7 @@
 #include "tbon/data/Packet.hpp"
 
+#include <tbon/metrics/Vocabulary.hpp>
+
 #include <array>
 #include <cmath>
 #include <utility>
@@ -77,24 +79,6 @@ bool want_nonneg_i64(const json& j, const char* key, long long& out, std::string
     return true;
 }
 
-bool want_stats(const json& j,
-                const char* k_mean, const char* k_max, const char* k_min,
-                double& mean, double& mx, double& mn,
-                std::string* error) {
-    if (!want_unit(j, k_mean, mean, error)) return false;
-    if (!want_unit(j, k_max,  mx,   error)) return false;
-    if (!want_unit(j, k_min,  mn,   error)) return false;
-
-    if (mn > mx) {
-        return set_err(error, "inconsistent stats: " + quoted(k_min) + " > " + quoted(k_max));
-    }
-    constexpr double kEps = 1e-9;   
-    if (mean < mn - kEps || mean > mx + kEps) {
-        return set_err(error, "inconsistent stats: " + quoted(k_mean) + " outside [" +
-                              quoted(k_min) + ", " + quoted(k_max) + "]");
-    }
-    return true;
-}
 
 bool want_object(const json& j, std::string* error) {
     if (!j.is_object()) return set_err(error, "payload is not a JSON object");
@@ -293,24 +277,25 @@ uint32_t codec::crc32(const std::vector<uint8_t>& bytes) {
     return crc32(bytes.data(), bytes.size());
 }
 
-// LeafPacket 
+// LeafPacket
 
-json LeafPacket::to_json() const {
-    return json{
+json LeafPacket::to_json(const Vocabulary& vocab) const {
+    json j{
         {"node_id",      node_id},
         {"timestamp_ms", timestamp_ms},
-        {"cpu",          cpu},
-        {"mem",          mem},
-        {"net_rx",       net_rx},
-        {"net_tx",       net_tx},
     };
+    for (std::size_t i = 0; i < vocab.size(); ++i) {
+        j[vocab.leaf_field(i)] = i < values.size() ? values[i] : 0.0;
+    }
+    return j;
 }
 
-std::string LeafPacket::to_string() const {
-    return dump_compact(to_json());
+std::string LeafPacket::to_string(const Vocabulary& vocab) const {
+    return to_json(vocab).dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
-std::optional<LeafPacket> LeafPacket::from_json(const json& j, std::string* error) {
+std::optional<LeafPacket> LeafPacket::from_json(const json& j, const Vocabulary& vocab,
+                                                std::string* error) {
     if (error) error->clear();
     if (!want_object(j, error)) return std::nullopt;
 
@@ -321,54 +306,64 @@ std::optional<LeafPacket> LeafPacket::from_json(const json& j, std::string* erro
         return std::nullopt;
     }
     if (!want_nonneg_i64(j, "timestamp_ms", p.timestamp_ms, error)) return std::nullopt;
-    if (!want_unit(j, "cpu",    p.cpu,    error)) return std::nullopt;
-    if (!want_unit(j, "mem",    p.mem,    error)) return std::nullopt;
-    if (!want_unit(j, "net_rx", p.net_rx, error)) return std::nullopt;
-    if (!want_unit(j, "net_tx", p.net_tx, error)) return std::nullopt;
+
+
+    p.values.assign(vocab.size(), 0.0);
+    for (std::size_t i = 0; i < vocab.size(); ++i) {
+        if (!want_unit(j, vocab.leaf_field(i).c_str(), p.values[i], error)) return std::nullopt;
+    }
     return p;
 }
 
-std::optional<LeafPacket> LeafPacket::from_string(std::string_view text, std::string* error) {
+std::optional<LeafPacket> LeafPacket::from_string(std::string_view text,
+                                                  const Vocabulary& vocab,
+                                                  std::string* error) {
     if (error) error->clear();
     json j;
     if (!parse_text(text, j, error)) return std::nullopt;
-    return from_json(j, error);
+    return from_json(j, vocab, error);
 }
 
-// SummaryPacket 
+// SummaryPacket
 
-json SummaryPacket::to_json() const {
-    return json{
+void SummaryPacket::resize(std::size_t metrics) {
+    values.assign(metrics, 0.0);
+    maxima.assign(metrics, 0.0);
+    minima.assign(metrics, 0.0);
+    variances.assign(metrics, 0.0);
+}
+
+json SummaryPacket::to_json(const Vocabulary& vocab) const {
+    json j{
         {"node_id",         node_id},
         {"timestamp_ms",    timestamp_ms},
         {"window_start_ms", window_start_ms},
         {"window_end_ms",   window_end_ms},
         {"child_count",     child_count},
-        {"cpu_mean",        cpu_mean},
-        {"cpu_max",         cpu_max},
-        {"cpu_min",         cpu_min},
-        {"mem_mean",        mem_mean},
-        {"mem_max",         mem_max},
-        {"mem_min",         mem_min},
-        {"net_rx_mean",     net_rx_mean},
-        {"net_rx_max",      net_rx_max},
-        {"net_rx_min",      net_rx_min},
-        {"net_tx_mean",     net_tx_mean},
-        {"net_tx_max",      net_tx_max},
-        {"net_tx_min",      net_tx_min},
-        {"cpu_var",         cpu_var},
-        {"mem_var",         mem_var},
-        {"anomaly_score",   anomaly_score},
-        {"classification",  classification},
-        {"aggregation",     aggregation},
+        {"population",      population},
     };
+
+    for (std::size_t i = 0; i < vocab.size(); ++i) {
+        j[vocab.value_field(i)] = i < values.size() ? values[i] : 0.0;
+        j[vocab.max_field(i)]   = i < maxima.size() ? maxima[i] : 0.0;
+        j[vocab.min_field(i)]   = i < minima.size() ? minima[i] : 0.0;
+        if (vocab.metrics()[i].variance) {
+            j[vocab.var_field(i)] = i < variances.size() ? variances[i] : 0.0;
+        }
+    }
+
+    j["anomaly_score"]  = anomaly_score;
+    j["classification"] = classification;
+    j["aggregation"]    = aggregation;
+    return j;
 }
 
-std::string SummaryPacket::to_string() const {
-    return dump_compact(to_json());
+std::string SummaryPacket::to_string(const Vocabulary& vocab) const {
+    return to_json(vocab).dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
-std::optional<SummaryPacket> SummaryPacket::from_json(const json& j, std::string* error) {
+std::optional<SummaryPacket> SummaryPacket::from_json(const json& j, const Vocabulary& vocab,
+                                                      std::string* error) {
     if (error) error->clear();
     if (!want_object(j, error)) return std::nullopt;
 
@@ -391,17 +386,46 @@ std::optional<SummaryPacket> SummaryPacket::from_json(const json& j, std::string
     if (!want_nonneg_i64(j, "child_count", children, error)) return std::nullopt;
     p.child_count = static_cast<int>(children);
 
-    if (!want_stats(j, "cpu_mean", "cpu_max", "cpu_min",
-                    p.cpu_mean, p.cpu_max, p.cpu_min, error)) return std::nullopt;
-    if (!want_stats(j, "mem_mean", "mem_max", "mem_min",
-                    p.mem_mean, p.mem_max, p.mem_min, error)) return std::nullopt;
-    if (!want_stats(j, "net_rx_mean", "net_rx_max", "net_rx_min",
-                    p.net_rx_mean, p.net_rx_max, p.net_rx_min, error)) return std::nullopt;
-    if (!want_stats(j, "net_tx_mean", "net_tx_max", "net_tx_min",
-                    p.net_tx_mean, p.net_tx_max, p.net_tx_min, error)) return std::nullopt;
+    long long population = 0;
+    if (!want_nonneg_i64(j, "population", population, error)) return std::nullopt;
+    p.population = static_cast<int>(population);
 
-    if (!want_unit(j, "cpu_var", p.cpu_var, error)) return std::nullopt;
-    if (!want_unit(j, "mem_var", p.mem_var, error)) return std::nullopt;
+    if (p.population < p.child_count || p.population > p.child_count + 1) {
+        set_err(error, "field 'population' (" + std::to_string(p.population) +
+                       ") must be 'child_count' (" + std::to_string(p.child_count) +
+                       ") plus zero or one for the node's own reading");
+        return std::nullopt;
+    }
+
+    p.resize(vocab.size());
+    for (std::size_t i = 0; i < vocab.size(); ++i) {
+        const auto& m = vocab.metrics()[i];
+
+        if (!want_unit(j, vocab.max_field(i).c_str(), p.maxima[i], error)) return std::nullopt;
+        if (!want_unit(j, vocab.min_field(i).c_str(), p.minima[i], error)) return std::nullopt;
+        if (p.minima[i] > p.maxima[i]) {
+            set_err(error, "inconsistent stats: " + quoted(vocab.min_field(i).c_str()) + " > " +
+                           quoted(vocab.max_field(i).c_str()));
+            return std::nullopt;
+        }
+
+        if (!want_unit(j, vocab.value_field(i).c_str(), p.values[i], error)) {
+            return std::nullopt;
+        }
+        constexpr double kEps = 1e-9;
+        if (p.values[i] < p.minima[i] - kEps || p.values[i] > p.maxima[i] + kEps) {
+            set_err(error, "inconsistent stats: " + quoted(vocab.value_field(i).c_str()) +
+                           " outside [" + quoted(vocab.min_field(i).c_str()) + ", " +
+                           quoted(vocab.max_field(i).c_str()) + "]");
+            return std::nullopt;
+        }
+
+        if (m.variance) {
+            if (!want_unit(j, vocab.var_field(i).c_str(), p.variances[i], error)) {
+                return std::nullopt;
+            }
+        }
+    }
 
     if (!want_double(j, "anomaly_score", p.anomaly_score, error)) return std::nullopt;
     if (p.anomaly_score < -1.0 || p.anomaly_score > 1.0) {
@@ -427,12 +451,14 @@ std::optional<SummaryPacket> SummaryPacket::from_json(const json& j, std::string
 }
 
 std::optional<SummaryPacket> SummaryPacket::from_string(std::string_view text,
+                                                        const Vocabulary& vocab,
                                                         std::string* error) {
     if (error) error->clear();
     json j;
     if (!parse_text(text, j, error)) return std::nullopt;
-    return from_json(j, error);
+    return from_json(j, vocab, error);
 }
+
 
 // ModelPacket 
 

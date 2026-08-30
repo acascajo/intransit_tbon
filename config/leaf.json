@@ -3,7 +3,7 @@
   "parent_host": "192.168.1.10",
   "parent_port": 9000,
   "net_iface": "",
-  "net_max_bps": 1000000000,
+  "metrics_path": "config/metrics.json",
   "sample_interval_ms": 1000,
   "max_message_bytes": 67108864,
   "reconnect_backoff_initial_ms": 500,

@@ -4,25 +4,20 @@ from statistics import median
 from typing import Dict, List, Tuple
 
 import numpy as np
+
+from vocabulary import Vocabulary
 import sklearn
 from sklearn.ensemble import IsolationForest
 
 
-FEATURE_NAMES: List[str] = [
-    "cpu_mean", "cpu_max", "cpu_min",
-    "mem_mean", "mem_max", "mem_min",
-    "net_rx_mean", "net_tx_mean",
-    "cpu_change_per_s", "mem_change_per_s",
-    "cpu_var", "mem_var",
-    "cpu_mem_ratio",
-]
 
+RATIO_EPSILON = Vocabulary.RATIO_EPSILON
 
-RATIO_EPSILON = 1e-9
+VOCABULARY_FIELD = "vocabulary"
 
 SCORE_CONVENTION = "sklearn_decision_function_logistic_v1"
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 KIND_ALERT = "alert"
 KIND_SUMMARY = "summary"
 
@@ -30,16 +25,17 @@ SHAPE_FIELD = "aggregation"
 SHAPE_WINDOW = "window"
 SHAPE_REPORT = "report"
 
-REQUIRED_FIELDS: Tuple[str, ...] = (
-    "node_id", "window_end_ms", "child_count", SHAPE_FIELD,
-    "cpu_mean", "cpu_max", "cpu_min",
-    "mem_mean", "mem_max", "mem_min",
-    "net_rx_mean", "net_tx_mean",
-    "cpu_var", "mem_var",
+BASE_FIELDS: Tuple[str, ...] = (
+    "node_id", "window_end_ms", "child_count", "population", SHAPE_FIELD,
+    VOCABULARY_FIELD,
 )
 
 
-MIN_USEFUL_FANOUT = 2
+def required_fields(vocab: Vocabulary) -> Tuple[str, ...]:
+    return BASE_FIELDS + vocab.record_fields()
+
+
+MIN_USEFUL_POPULATION = 3
 
 
 class CorpusError(RuntimeError):
@@ -56,6 +52,7 @@ class CorpusReport:
     no_children: int = 0
     by_schema: Dict[object, int] = field(default_factory=dict)
     by_shape: Dict[object, int] = field(default_factory=dict)
+    by_vocabulary: Dict[object, int] = field(default_factory=dict)
     used: int = 0
 
     @property
@@ -91,11 +88,13 @@ def score_scale(decision) -> float:
 
 def load_corpus(
     path: str,
+    vocab: Vocabulary,
     allow_mixed_schema: bool = False,
     allow_shape_mismatch: bool = False,
 ) -> Tuple[List[dict], CorpusReport]:
     report = CorpusReport(path=path)
     records: List[dict] = []
+    required = required_fields(vocab)
 
     with open(path) as fh:
         for line in fh:
@@ -116,7 +115,13 @@ def load_corpus(
             report.by_schema[schema] = report.by_schema.get(schema, 0) + 1
             if schema != SCHEMA_VERSION:
                 continue
-            if any(field_name not in record for field_name in REQUIRED_FIELDS):
+
+            spoken = record.get(VOCABULARY_FIELD)
+            report.by_vocabulary[spoken] = report.by_vocabulary.get(spoken, 0) + 1
+            if spoken != vocab.id:
+                continue
+
+            if any(field_name not in record for field_name in required):
                 report.incomplete += 1
                 continue
             if not int(record["child_count"]) > 0:
@@ -129,6 +134,8 @@ def load_corpus(
 
     report.used = len(records)
     print(report.describe())
+
+    _check_vocabulary(path, report, vocab)
 
     foreign = report.foreign_schemas
     if not records:
@@ -175,6 +182,19 @@ def load_corpus(
     return records, report
 
 
+def _check_vocabulary(path: str, report: CorpusReport, vocab: Vocabulary) -> None:
+
+    foreign = {k: v for k, v in report.by_vocabulary.items() if k != vocab.id}
+    if not foreign:
+        return
+    raise CorpusError(
+        f"{path}: holds {sum(foreign.values())} record(s) written against metrics "
+        f"vocabulary {sorted(map(str, foreign))}, and this run loaded "
+        f"'{vocab.id}' ({vocab.name}). Point --metrics at the vocabulary that "
+        "produced the corpus, or archive the file and collect a fresh one."
+    )
+
+
 def _check_shape(path: str, report: CorpusReport, allow_shape_mismatch: bool) -> None:
     shapes = report.by_shape
     if allow_shape_mismatch:
@@ -206,14 +226,17 @@ def _check_shape(path: str, report: CorpusReport, allow_shape_mismatch: bool) ->
         )
 
 
-def _load_jsonl(path: str) -> List[dict]:
-    records, _ = load_corpus(path)
+def _load_jsonl(path: str, vocab: Vocabulary) -> List[dict]:
+    records, _ = load_corpus(path, vocab)
     return records
 
 
-def extract_features(records: List[dict]) -> np.ndarray:
+def extract_features(vocab: Vocabulary, records: List[dict]) -> np.ndarray:
+
+    value_fields = [m.value_field for m in vocab.metrics]
     rows = []
     previous: Dict[str, dict] = {}
+
     for r in records:
         node = r.get("node_id")
         prev = previous.get(node)
@@ -223,36 +246,54 @@ def extract_features(records: List[dict]) -> np.ndarray:
             elapsed_s = (r["window_end_ms"] - prev["window_end_ms"]) / 1000.0
         usable = prev is not None and elapsed_s > 0.0
 
-        rows.append([
-            r["cpu_mean"], r["cpu_max"], r["cpu_min"],
-            r["mem_mean"], r["mem_max"], r["mem_min"],
-            r["net_rx_mean"], r["net_tx_mean"],
-            (r["cpu_mean"] - prev["cpu_mean"]) / elapsed_s if usable else 0.0,
-            (r["mem_mean"] - prev["mem_mean"]) / elapsed_s if usable else 0.0,
-            r["cpu_var"], r["mem_var"],
-            r["cpu_mean"] / max(r["mem_mean"], RATIO_EPSILON),
-        ])
+        row: List[float] = []
+        for i, m in enumerate(vocab.metrics):
+            if m.feature_value:
+                row.append(r[value_fields[i]])
+            if m.feature_max:
+                row.append(r[m.name + "_max"])
+            if m.feature_min:
+                row.append(r[m.name + "_min"])
+        for i, m in enumerate(vocab.metrics):
+            if not m.change_rate:
+                continue
+            row.append((r[value_fields[i]] - prev[value_fields[i]]) / elapsed_s
+                       if usable else 0.0)
+        for m in vocab.metrics:
+            if m.variance:
+                row.append(r[m.name + "_var"])
+        for ratio in vocab.ratios:
+            numerator = r[value_fields[ratio.numerator]]
+            denominator = r[value_fields[ratio.denominator]]
+            row.append(numerator / max(denominator, RATIO_EPSILON))
+
+        rows.append(row)
         previous[node] = r
+
     return np.array(rows, dtype=np.float32)
 
 
-def _extract_features(records: List[dict]) -> np.ndarray:
-    return extract_features(records)
+def _extract_features(vocab: Vocabulary, records: List[dict]) -> np.ndarray:
+    return extract_features(vocab, records)
 
 
-def _warn_on_low_fanout(records: List[dict]) -> None:
-    counts = [int(r["child_count"]) for r in records]
-    if not counts:
+def _warn_on_low_fanout(vocab: Vocabulary, records: List[dict]) -> None:
+
+    variance_columns = [m.name + "_var" for m in vocab.metrics if m.variance]
+    if not variance_columns:
         return
-    typical = median(counts)
-    if typical >= MIN_USEFUL_FANOUT:
+    sizes = [int(r["population"]) for r in records]
+    if not sizes:
+        return
+    typical = median(sizes)
+    if typical >= MIN_USEFUL_POPULATION:
         return
     print(
-        f"WARNING: the typical window in this corpus aggregates {typical:g} child(ren). "
-        "cpu_var and mem_var are computed over the contributing nodes plus the "
-        "intermediate itself, so at this fan-out they are a two-point statistic and "
-        "carry little signal. The model will simply not split on them; the other "
-        "eleven features still work."
+        f"WARNING: the statistics of the typical window in this corpus were computed "
+        f"over {typical:g} node(s). {', '.join(variance_columns)} are the dispersion "
+        "between those nodes, so at this size they are a one or two point statistic "
+        "and carry little signal. The model will simply not split on them; the other "
+        "features still work."
     )
 
 
@@ -262,10 +303,12 @@ class TrainingResult:
     feature_names: List[str]
     features: np.ndarray
     report: CorpusReport
+    vocabulary: Vocabulary
 
 
 def train_eif(
     data_path: str,
+    vocab: Vocabulary,
     n_estimators: int = 100,
     contamination: float = 0.05,
     allow_mixed_schema: bool = False,
@@ -273,15 +316,17 @@ def train_eif(
 ) -> TrainingResult:
     records, report = load_corpus(
         data_path,
+        vocab,
         allow_mixed_schema=allow_mixed_schema,
         allow_shape_mismatch=allow_shape_mismatch,
     )
-    _warn_on_low_fanout(records)
+    _warn_on_low_fanout(vocab, records)
 
-    X = extract_features(records)
-    if X.shape[1] != len(FEATURE_NAMES):
+    feature_names = vocab.feature_names()
+    X = extract_features(vocab, records)
+    if X.shape[1] != len(feature_names):
         raise CorpusError(
-            f"built {X.shape[1]} columns but FEATURE_NAMES has {len(FEATURE_NAMES)}"
+            f"built {X.shape[1]} columns but the vocabulary declares {len(feature_names)}"
         )
 
     model = IsolationForest(
@@ -292,6 +337,7 @@ def train_eif(
     model.fit(X)
     print(
         f"fitted an IsolationForest on {X.shape[0]} window(s) x {X.shape[1]} features "
-        f"with scikit-learn {sklearn.__version__}"
+        f"of vocabulary '{vocab.name}' ({vocab.id}) with scikit-learn {sklearn.__version__}"
     )
-    return TrainingResult(model=model, feature_names=FEATURE_NAMES, features=X, report=report)
+    return TrainingResult(model=model, feature_names=feature_names, features=X,
+                          report=report, vocabulary=vocab)

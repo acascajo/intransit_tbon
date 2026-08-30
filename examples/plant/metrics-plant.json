@@ -1,0 +1,44 @@
+
+{
+  "vocabulary": "plant-v1",
+
+  "metrics": [
+    {
+
+      "name": "temp_inlet",
+      "ceiling": 150,
+      "variance": true,
+      "change_rate": true
+    },
+    {
+      "name": "temp_core",
+      "ceiling": 150,
+      "variance": true,
+      "change_rate": true
+    },
+    {
+      "name": "temp_outlet",
+      "ceiling": 150,
+      "variance": true,
+      "change_rate": true
+    },
+    {
+
+      "name": "flow_rate",
+      "ceiling": 250,
+      "feature_min": false
+    },
+    {
+
+      "name": "pressure",
+      "ceiling": 10,
+      "change_rate": true,
+      "feature_max": false,
+      "feature_min": false
+    }
+  ],
+
+  "ratios": [
+    {"name": "thermal_gradient", "numerator": "temp_outlet", "denominator": "temp_inlet"}
+  ]
+}

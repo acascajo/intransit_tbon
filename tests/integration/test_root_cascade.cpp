@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "support/Metrics.hpp"
+
 #include <RootNode.hpp>
 #include <tbon/net/TcpClient.hpp>
 #include <tbon/util/Logger.hpp>
@@ -39,15 +41,17 @@ SummaryPacket make_summary(const std::string& node_id,
                            const char*        label,
                            double             score) {
     SummaryPacket p;
+    p.resize(tsup::sys().size());
     p.node_id         = node_id;
     p.timestamp_ms    = kSomeTimestamp;
     p.window_start_ms = kSomeTimestamp - 2000;
     p.window_end_ms   = kSomeTimestamp;
     p.child_count     = 2;
-    p.cpu_mean = 0.4; p.cpu_max = 0.9; p.cpu_min = 0.1;
-    p.mem_mean = 0.5; p.mem_max = 0.6; p.mem_min = 0.2;
-    p.net_rx_mean = 0.3; p.net_rx_max = 0.7; p.net_rx_min = 0.0;
-    p.net_tx_mean = 0.2; p.net_tx_max = 0.4; p.net_tx_min = 0.1;
+    p.population      = 2;
+    p.values[tsup::CPU] = 0.4; p.maxima[tsup::CPU] = 0.9; p.minima[tsup::CPU] = 0.1;
+    p.values[tsup::MEM] = 0.5; p.maxima[tsup::MEM] = 0.6; p.minima[tsup::MEM] = 0.2;
+    p.values[tsup::RX] = 0.3; p.maxima[tsup::RX] = 0.7; p.minima[tsup::RX] = 0.0;
+    p.values[tsup::TX] = 0.2; p.maxima[tsup::TX] = 0.4; p.minima[tsup::TX] = 0.1;
     p.anomaly_score  = score;
     p.classification = label;
     return p;
@@ -72,6 +76,7 @@ ClientOptions child_options(const std::string& node_id, uint16_t port) {
     opts.port            = port;
     opts.backoff_initial = 20ms;
     opts.backoff_max     = 80ms;
+    opts.vocabulary      = tsup::sys().id();
     return opts;
 }
 
@@ -110,7 +115,7 @@ protected:
 
 
 TEST_F(RootCascadeTest, PersistsBothNaturesArrivingOverASocket) {
-    RootNode node(root_config());
+    RootNode node(root_config(), tsup::sys());
     std::string error;
     ASSERT_TRUE(node.start(&error)) << error;
 
@@ -130,8 +135,8 @@ TEST_F(RootCascadeTest, PersistsBothNaturesArrivingOverASocket) {
     const auto summary = make_summary("intermediate-01", classification::kNormal, -1.0);
     const auto alert   = make_summary("intermediate-01", classification::kAlert, 0.97);
 
-    ASSERT_TRUE(child.send(MsgType::SUMMARY, summary.to_string()));
-    ASSERT_TRUE(child.send(MsgType::ALERT, alert.to_string(), TcpClient::Priority::Immediate));
+    ASSERT_TRUE(child.send(MsgType::SUMMARY, summary.to_string(tsup::sys())));
+    ASSERT_TRUE(child.send(MsgType::ALERT, alert.to_string(tsup::sys()), TcpClient::Priority::Immediate));
 
     ASSERT_TRUE(wait_for([&node] {
         const auto s = node.stats();
@@ -165,7 +170,7 @@ TEST_F(RootCascadeTest, BroadcastsTheModelToItsChildren) {
         out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
     }
 
-    RootNode node(root_config());
+    RootNode node(root_config(), tsup::sys());
     std::string error;
     ASSERT_TRUE(node.start(&error)) << error;
 
@@ -189,7 +194,7 @@ TEST_F(RootCascadeTest, BroadcastsTheModelToItsChildren) {
     ASSERT_TRUE(wait_for([&child] { return child.is_connected(); }));
 
     const auto hello = make_summary("intermediate-01", classification::kNormal, -1.0);
-    ASSERT_TRUE(child.send(MsgType::SUMMARY, hello.to_string()));
+    ASSERT_TRUE(child.send(MsgType::SUMMARY, hello.to_string(tsup::sys())));
     ASSERT_TRUE(wait_for([&node] { return node.stats().summaries_recorded == 1; }));
 
     const auto reached = node.publish_model(model_, &error);

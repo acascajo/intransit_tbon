@@ -14,6 +14,8 @@ namespace tbon {
 struct ClientOptions {
     std::string node_id;
 
+    std::string vocabulary;
+
     std::string host;
     uint16_t    port = 9000;
 

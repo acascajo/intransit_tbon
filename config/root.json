@@ -1,5 +1,6 @@
 {
   "node_id": "root",
+  "metrics_path": "config/metrics.json",
   "listen_port": 9000,
   "net_iface": "",
   "sample_interval_ms": 1000,

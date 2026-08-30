@@ -29,8 +29,8 @@ std::string errno_reason() {
 } // namespace
 
 
-AlertStore::AlertStore(std::string path, std::size_t warn_bytes)
-    : path_(std::move(path)), warn_bytes_(warn_bytes), clock_(&now_ms) {}
+AlertStore::AlertStore(std::string path, std::size_t warn_bytes, const Vocabulary& vocab)
+    : vocab_(&vocab), path_(std::move(path)), warn_bytes_(warn_bytes), clock_(&now_ms) {}
 
 AlertStore::~AlertStore() {
     close();
@@ -96,9 +96,11 @@ bool AlertStore::record_summary(const SummaryPacket& pkt) {
 }
 
 bool AlertStore::append(const char* kind, const SummaryPacket& pkt) {
-    json record = pkt.to_json();
+    json record = pkt.to_json(*vocab_);
     record[kSchemaField] = alert_store::kSchemaVersion;
     record[kKindField]   = kind;
+
+    record[alert_store::kVocabularyField] = vocab_->id();
 
     long long recorded_ms = 0;
     {

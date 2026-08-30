@@ -14,12 +14,13 @@ namespace {
 
 namespace asio = boost::asio;
 
-ServerOptions server_options(const Config& cfg) {
+ServerOptions server_options(const Config& cfg, const Vocabulary& vocab) {
     ServerOptions opts;
     opts.port                 = cfg.listen_port;
     opts.max_message_bytes    = cfg.max_message_bytes;
     opts.child_timeout        = cfg.child_timeout;
     opts.max_queued_per_child = cfg.max_queued_per_child;
+    opts.vocabulary           = vocab.id();
     return opts;
 }
 
@@ -48,15 +49,16 @@ std::string model_version(uint32_t crc, std::size_t size) {
 } // namespace
 
 
-RootNode::RootNode(const Config& cfg)
+RootNode::RootNode(const Config& cfg, Vocabulary vocab)
     : cfg_(cfg),
+      vocab_(std::move(vocab)),
       signals_(ioc_, SIGINT, SIGTERM),
       hangup_(ioc_, SIGHUP),
-      server_(ioc_, server_options(cfg),
+      server_(ioc_, server_options(cfg, vocab_),
               [this](const std::string& child_id, MsgType type, const std::string& payload) {
                   handle_message(child_id, type, payload);
               }),
-      store_(cfg.alert_log_path, cfg.alert_log_warn_bytes) {
+      store_(cfg.alert_log_path, cfg.alert_log_warn_bytes, vocab_) {
     server_.set_error_handler([](const std::string& reason) {
         TBON_LOG_DEBUG("root transport: " << reason);
     });
@@ -146,7 +148,7 @@ void RootNode::handle_message(const std::string& child_id, MsgType type,
         case MsgType::SUMMARY:
         case MsgType::ALERT: {
             std::string reason;
-            const auto pkt = SummaryPacket::from_string(payload, &reason);
+            const auto pkt = SummaryPacket::from_string(payload, vocab_, &reason);
             if (!pkt) {
                 ++rejected_;
                 TBON_LOG_WARN("discarded a malformed " << framing::name(type) << " from '"

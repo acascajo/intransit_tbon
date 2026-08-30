@@ -1,5 +1,6 @@
 #pragma once
 #include <tbon/data/Packet.hpp>
+#include <tbon/metrics/Vocabulary.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -13,7 +14,9 @@ namespace tbon {
 namespace alert_store {
 
 
-inline constexpr int kSchemaVersion = 3;
+inline constexpr int kSchemaVersion = 5;
+
+inline constexpr const char* kVocabularyField = "vocabulary";
 
 inline constexpr const char* kAlertKind   = "alert";
 inline constexpr const char* kSummaryKind = "summary";
@@ -33,7 +36,7 @@ public:
     };
 
 
-    AlertStore(std::string path, std::size_t warn_bytes);
+    AlertStore(std::string path, std::size_t warn_bytes, const Vocabulary& vocab);
     ~AlertStore();
 
     AlertStore(const AlertStore&)            = delete;
@@ -57,6 +60,7 @@ private:
     bool open_locked(std::string* error);
     void fail_locked(const std::string& reason);
 
+    const Vocabulary* vocab_;
     std::string path_;
     std::size_t warn_bytes_;
     Clock       clock_;

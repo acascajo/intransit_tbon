@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+
+#include "support/Metrics.hpp"
 #include <tbon/metrics/IMetricsSource.hpp>
 #include <tbon/metrics/ProcMetricsSource.hpp>
 
@@ -72,7 +74,7 @@ protected:
     }
 
     std::unique_ptr<ProcMetricsSource> make_source(const std::string& iface = "") {
-        auto src = std::make_unique<ProcMetricsSource>(iface, root_);
+        auto src = std::make_unique<ProcMetricsSource>(tsup::sys(), iface, root_);
         src->set_clock([this] { return now_ms_; });
         return src;
     }
@@ -234,6 +236,8 @@ TEST_F(ProcMetricsSourceTest, FirstReadPrimesAndIsRejected) {
     EXPECT_FALSE(src->primed());
 
     MetricSample s{};
+
+    s.prepare(tsup::sys().size());
     EXPECT_FALSE(src->read(s)) << "no previous reading exists yet";
     EXPECT_NE(src->last_error().find("first reading"), std::string::npos)
         << "actual: " << src->last_error();
@@ -247,6 +251,7 @@ TEST_F(ProcMetricsSourceTest, SecondReadComputesExactRates) {
 
     auto src = make_source();
     MetricSample s{};
+    s.prepare(tsup::sys().size());
     ASSERT_FALSE(src->read(s));
 
     write_file("stat", make_stat(200, 0, 200, 1600, 0));      // Δtotal 1000, Δidle 800
@@ -255,10 +260,10 @@ TEST_F(ProcMetricsSourceTest, SecondReadComputesExactRates) {
 
     ASSERT_TRUE(src->read(s)) << src->last_error();
     EXPECT_TRUE(src->last_error().empty());
-    EXPECT_DOUBLE_EQ(s.cpu_usage, 0.2);      // 200 busy jiffies out of 1000
-    EXPECT_DOUBLE_EQ(s.mem_usage, 0.75);
-    EXPECT_DOUBLE_EQ(s.net_rx_bytes_per_s, 4000.0);  // 2000 B / 0.5 s
-    EXPECT_DOUBLE_EQ(s.net_tx_bytes_per_s, 6000.0);  // 3000 B / 0.5 s
+    EXPECT_DOUBLE_EQ(s.values[tsup::CPU], 0.2);      // 200 busy jiffies out of 1000
+    EXPECT_DOUBLE_EQ(s.values[tsup::MEM], 0.75);
+    EXPECT_DOUBLE_EQ(s.values[tsup::RX], 4000.0);  // 2000 B / 0.5 s
+    EXPECT_DOUBLE_EQ(s.values[tsup::TX], 6000.0);  // 3000 B / 0.5 s
     EXPECT_GT(s.timestamp_ms, 0);
 }
 
@@ -269,14 +274,15 @@ TEST_F(ProcMetricsSourceTest, IdleSystemReportsZeroCpu) {
 
     auto src = make_source();
     MetricSample s{};
+    s.prepare(tsup::sys().size());
     ASSERT_FALSE(src->read(s));
 
     write_file("stat", make_stat(100, 0, 100, 1800, 0));   // only idle advanced
     now_ms_ += 1000;
 
     ASSERT_TRUE(src->read(s)) << src->last_error();
-    EXPECT_DOUBLE_EQ(s.cpu_usage, 0.0);
-    EXPECT_DOUBLE_EQ(s.net_rx_bytes_per_s, 0.0) << "no traffic between samples";
+    EXPECT_DOUBLE_EQ(s.values[tsup::CPU], 0.0);
+    EXPECT_DOUBLE_EQ(s.values[tsup::RX], 0.0) << "no traffic between samples";
 }
 
 TEST_F(ProcMetricsSourceTest, FullyBusySystemReportsOne) {
@@ -286,13 +292,14 @@ TEST_F(ProcMetricsSourceTest, FullyBusySystemReportsOne) {
 
     auto src = make_source();
     MetricSample s{};
+    s.prepare(tsup::sys().size());
     ASSERT_FALSE(src->read(s));
 
     write_file("stat", make_stat(600, 0, 600, 800, 0));   // idle frozen
     now_ms_ += 1000;
 
     ASSERT_TRUE(src->read(s)) << src->last_error();
-    EXPECT_DOUBLE_EQ(s.cpu_usage, 1.0);
+    EXPECT_DOUBLE_EQ(s.values[tsup::CPU], 1.0);
 }
 
 TEST_F(ProcMetricsSourceTest, RatesAreIndependentOfTheInterval) {
@@ -302,6 +309,7 @@ TEST_F(ProcMetricsSourceTest, RatesAreIndependentOfTheInterval) {
 
     auto src = make_source();
     MetricSample s{};
+    s.prepare(tsup::sys().size());
     ASSERT_FALSE(src->read(s));
 
     write_file("stat", make_stat(200, 0, 200, 1600, 0));
@@ -309,7 +317,7 @@ TEST_F(ProcMetricsSourceTest, RatesAreIndependentOfTheInterval) {
     now_ms_ += 2000;
 
     ASSERT_TRUE(src->read(s)) << src->last_error();
-    EXPECT_DOUBLE_EQ(s.net_rx_bytes_per_s, 1000.0);
+    EXPECT_DOUBLE_EQ(s.values[tsup::RX], 1000.0);
 }
 
 TEST_F(ProcMetricsSourceTest, StaleCountersAreRejected) {
@@ -319,6 +327,7 @@ TEST_F(ProcMetricsSourceTest, StaleCountersAreRejected) {
 
     auto src = make_source();
     MetricSample s{};
+    s.prepare(tsup::sys().size());
     ASSERT_FALSE(src->read(s));
 
     now_ms_ += 500;   
@@ -334,6 +343,7 @@ TEST_F(ProcMetricsSourceTest, CounterResetIsRejected) {
 
     auto src = make_source();
     MetricSample s{};
+    s.prepare(tsup::sys().size());
     ASSERT_FALSE(src->read(s));
 
     write_file("stat", make_stat(200, 0, 200, 1600, 0));
@@ -352,6 +362,7 @@ TEST_F(ProcMetricsSourceTest, RecoversAfterATransientFailure) {
 
     auto src = make_source();
     MetricSample s{};
+    s.prepare(tsup::sys().size());
     ASSERT_FALSE(src->read(s));
 
     remove_file("meminfo");
@@ -366,8 +377,8 @@ TEST_F(ProcMetricsSourceTest, RecoversAfterATransientFailure) {
     now_ms_ += 500;
 
     ASSERT_TRUE(src->read(s)) << src->last_error();
-    EXPECT_DOUBLE_EQ(s.cpu_usage, 0.2) << "delta must span one interval, not two";
-    EXPECT_DOUBLE_EQ(s.net_rx_bytes_per_s, 2000.0);
+    EXPECT_DOUBLE_EQ(s.values[tsup::CPU], 0.2) << "delta must span one interval, not two";
+    EXPECT_DOUBLE_EQ(s.values[tsup::RX], 2000.0);
 }
 
 TEST_F(ProcMetricsSourceTest, ResetForcesRepriming) {
@@ -377,6 +388,7 @@ TEST_F(ProcMetricsSourceTest, ResetForcesRepriming) {
 
     auto src = make_source();
     MetricSample s{};
+    s.prepare(tsup::sys().size());
     ASSERT_FALSE(src->read(s));
 
     write_file("stat", make_stat(200, 0, 200, 1600, 0));
@@ -394,6 +406,7 @@ TEST_F(ProcMetricsSourceTest, ResetForcesRepriming) {
 TEST_F(ProcMetricsSourceTest, MissingProcTreeFailsWithoutThrowing) {
     auto src = make_source();
     MetricSample s{};
+    s.prepare(tsup::sys().size());
     EXPECT_NO_THROW({ EXPECT_FALSE(src->read(s)); });
     EXPECT_FALSE(src->last_error().empty());
     EXPECT_NE(src->last_error().find("cannot open"), std::string::npos)
@@ -406,6 +419,7 @@ TEST_F(ProcMetricsSourceTest, MissingSingleFileIsReportedWithItsPath) {
 
     auto src = make_source();
     MetricSample s{};
+    s.prepare(tsup::sys().size());
     EXPECT_FALSE(src->read(s));
     EXPECT_NE(src->last_error().find("meminfo"), std::string::npos)
         << "actual: " << src->last_error();
@@ -418,6 +432,7 @@ TEST_F(ProcMetricsSourceTest, CorruptFileIsReportedNotParsedAsZero) {
 
     auto src = make_source();
     MetricSample s{};
+    s.prepare(tsup::sys().size());
     EXPECT_FALSE(src->read(s));
     EXPECT_NE(src->last_error().find("malformed"), std::string::npos)
         << "actual: " << src->last_error();
@@ -430,6 +445,7 @@ TEST_F(ProcMetricsSourceTest, UnknownInterfaceIsReported) {
 
     auto src = make_source("does_not_exist");
     MetricSample s{};
+    s.prepare(tsup::sys().size());
 
    
     EXPECT_FALSE(src->read(s));
@@ -450,6 +466,7 @@ TEST_F(ProcMetricsSourceTest, LastErrorIsClearedAfterAValidReading) {
 
     auto src = make_source();
     MetricSample s{};
+    s.prepare(tsup::sys().size());
     ASSERT_FALSE(src->read(s));
     ASSERT_FALSE(src->last_error().empty());
 
@@ -470,6 +487,8 @@ TEST_F(ProcMetricsSourceTest, UsableThroughTheAbstractInterface) {
     EXPECT_EQ(source->name(), "proc");
 
     MetricSample s{};
+
+    s.prepare(tsup::sys().size());
     ASSERT_FALSE(source->read(s));
 
     write_file("stat", make_stat(200, 0, 200, 1600, 0));
@@ -477,11 +496,11 @@ TEST_F(ProcMetricsSourceTest, UsableThroughTheAbstractInterface) {
     now_ms_ += 1000;
 
     ASSERT_TRUE(source->read(s));
-    EXPECT_GE(s.cpu_usage, 0.0);
-    EXPECT_LE(s.cpu_usage, 1.0);
-    EXPECT_GE(s.mem_usage, 0.0);
-    EXPECT_LE(s.mem_usage, 1.0);
-    EXPECT_DOUBLE_EQ(s.net_rx_bytes_per_s, 1000.0);
+    EXPECT_GE(s.values[tsup::CPU], 0.0);
+    EXPECT_LE(s.values[tsup::CPU], 1.0);
+    EXPECT_GE(s.values[tsup::MEM], 0.0);
+    EXPECT_LE(s.values[tsup::MEM], 1.0);
+    EXPECT_DOUBLE_EQ(s.values[tsup::RX], 1000.0);
 }
 
 
@@ -491,8 +510,9 @@ TEST(ProcMetricsSourceLive, ReadsTheRealProcFilesystem) {
         GTEST_SKIP() << "no /proc on this platform";
     }
 
-    ProcMetricsSource src("");   
+    ProcMetricsSource src(tsup::sys(), "");   
     MetricSample s{};
+    s.prepare(tsup::sys().size());
 
     EXPECT_FALSE(src.read(s)) << "the first reading must always be discarded";
     ASSERT_TRUE(src.primed());
@@ -502,11 +522,59 @@ TEST(ProcMetricsSourceLive, ReadsTheRealProcFilesystem) {
     (void)sink;
 
     ASSERT_TRUE(src.read(s)) << src.last_error();
-    EXPECT_GE(s.cpu_usage, 0.0);
-    EXPECT_LE(s.cpu_usage, 1.0);
-    EXPECT_GT(s.mem_usage, 0.0) << "a running system always uses some RAM";
-    EXPECT_LE(s.mem_usage, 1.0);
-    EXPECT_GE(s.net_rx_bytes_per_s, 0.0);
-    EXPECT_GE(s.net_tx_bytes_per_s, 0.0);
+    EXPECT_GE(s.values[tsup::CPU], 0.0);
+    EXPECT_LE(s.values[tsup::CPU], 1.0);
+    EXPECT_GT(s.values[tsup::MEM], 0.0) << "a running system always uses some RAM";
+    EXPECT_LE(s.values[tsup::MEM], 1.0);
+    EXPECT_GE(s.values[tsup::RX], 0.0);
+    EXPECT_GE(s.values[tsup::TX], 0.0);
     EXPECT_GT(s.timestamp_ms, 1'600'000'000'000LL) << "wall-clock ms since epoch";
 }
+
+
+namespace {
+constexpr double kGigabitBytes = 125000000.0;
+}
+
+// link speed advisory (pure), moved here with the code it tests 
+
+TEST(ProcLinkSpeed, ParsesWhatTheInterfaceReports) {
+    EXPECT_EQ(proc_parse::parse_link_speed_mbps("1000\n"), 1000);
+    EXPECT_EQ(proc_parse::parse_link_speed_mbps("  40  "), 40);
+    EXPECT_EQ(proc_parse::parse_link_speed_mbps("-1\n"), -1);
+}
+
+TEST(ProcLinkSpeed, RejectsWhatIsNotANumber) {
+    EXPECT_FALSE(proc_parse::parse_link_speed_mbps("").has_value());
+    EXPECT_FALSE(proc_parse::parse_link_speed_mbps("   ").has_value());
+    EXPECT_FALSE(proc_parse::parse_link_speed_mbps("abc").has_value());
+    EXPECT_FALSE(proc_parse::parse_link_speed_mbps("12x").has_value());
+    EXPECT_FALSE(proc_parse::parse_link_speed_mbps("-").has_value());
+}
+
+
+TEST(ProcLinkSpeed, SaysNothingWhenTheInterfaceReportsNoSpeed) {
+    EXPECT_FALSE(proc_parse::link_speed_advice(kGigabitBytes, -1).has_value());
+    EXPECT_FALSE(proc_parse::link_speed_advice(kGigabitBytes, 0).has_value());
+    EXPECT_FALSE(proc_parse::link_speed_advice(kGigabitBytes, 99999999999LL).has_value());
+}
+
+TEST(ProcLinkSpeed, SaysNothingWhenTheCeilingIsPlausible) {
+    EXPECT_FALSE(proc_parse::link_speed_advice(kGigabitBytes, 1000).has_value());
+    EXPECT_FALSE(proc_parse::link_speed_advice(kGigabitBytes / 2, 1000).has_value());
+}
+
+TEST(ProcLinkSpeed, AdvisesWhenTheCeilingIsAboveTheLink) {
+    const auto advice = proc_parse::link_speed_advice(2 * kGigabitBytes, 1000);
+    ASSERT_TRUE(advice.has_value());
+    EXPECT_NE(advice->find("ceiling"), std::string::npos);
+    EXPECT_NE(advice->find("125000000"), std::string::npos);
+}
+
+TEST(ProcLinkSpeed, AdvisesWhenTheCeilingIsFarBelowTheLink) {
+    const auto advice = proc_parse::link_speed_advice(kGigabitBytes / 10, 1000);
+    ASSERT_TRUE(advice.has_value());
+    EXPECT_NE(advice->find("far below"), std::string::npos);
+}
+
+

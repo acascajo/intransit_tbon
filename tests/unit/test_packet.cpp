@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+
+#include "support/Metrics.hpp"
 #include <tbon/data/Packet.hpp>
 
 #include <cctype>
@@ -32,6 +34,7 @@ json valid_summary_json() {
         {"window_start_ms", 1700000000000LL},
         {"window_end_ms",   1700000002000LL},
         {"child_count",     3},
+        {"population",      4},
         {"cpu_mean",        0.4},  {"cpu_max",    0.9},  {"cpu_min",    0.1},
         {"mem_mean",        0.5},  {"mem_max",    0.6},  {"mem_min",    0.4},
         {"net_rx_mean",     0.2},  {"net_rx_max", 0.3},  {"net_rx_min", 0.1},
@@ -62,6 +65,14 @@ ModelPacket sample_model(std::size_t n) {
     return m;
 }
 
+// The rejection templates run over three packet types and only two of them
+// speak a vocabulary, so the call is picked here instead of at every use.
+template <typename T>
+std::optional<T> parse(const json& j, std::string* error) {
+    if constexpr (std::is_same_v<T, ModelPacket>) return T::from_json(j, error);
+    else                                          return T::from_json(j, tsup::sys(), error);
+}
+
 template <typename T>
 void expect_missing_field_rejected(const json& valid) {
     for (const auto& item : valid.items()) {
@@ -69,7 +80,7 @@ void expect_missing_field_rejected(const json& valid) {
         broken.erase(item.key());
 
         std::string err;
-        const auto p = T::from_json(broken, &err);
+        const auto p = parse<T>(broken, &err);
         EXPECT_FALSE(p.has_value()) << "accepted a packet without '" << item.key() << "'";
         EXPECT_NE(err.find(item.key()), std::string::npos)
             << "the error should name the missing field, got: " << err;
@@ -84,7 +95,7 @@ void expect_wrong_type_rejected(const json& valid) {
         else                          broken[item.key()] = "not-a-number";
 
         std::string err;
-        const auto p = T::from_json(broken, &err);
+        const auto p = parse<T>(broken, &err);
         EXPECT_FALSE(p.has_value()) << "accepted a wrong-typed '" << item.key() << "'";
         EXPECT_FALSE(err.empty());
     }
@@ -209,44 +220,46 @@ TEST(Classification, FromStringRejectsUnknownLabels) {
 
 TEST(LeafPacket, RoundTripsThroughJson) {
     LeafPacket original;
+    original.values.assign(tsup::sys().size(), 0.0);
     original.node_id      = "leaf-07";
     original.timestamp_ms = 1700000000123LL;
-    original.cpu          = 0.3125;
-    original.mem          = 0.875;
-    original.net_rx       = 0.0;
-    original.net_tx       = 1.0;
+    original.values[tsup::CPU]          = 0.3125;
+    original.values[tsup::MEM]          = 0.875;
+    original.values[tsup::RX]       = 0.0;
+    original.values[tsup::TX]       = 1.0;
 
     std::string err;
-    const auto parsed = LeafPacket::from_json(original.to_json(), &err);
+    const auto parsed = LeafPacket::from_json(original.to_json(tsup::sys()), tsup::sys(), &err);
     ASSERT_TRUE(parsed.has_value()) << err;
     EXPECT_TRUE(err.empty());
 
     EXPECT_EQ(parsed->node_id, original.node_id);
     EXPECT_EQ(parsed->timestamp_ms, original.timestamp_ms);
-    EXPECT_DOUBLE_EQ(parsed->cpu,    original.cpu);
-    EXPECT_DOUBLE_EQ(parsed->mem,    original.mem);
-    EXPECT_DOUBLE_EQ(parsed->net_rx, original.net_rx);
-    EXPECT_DOUBLE_EQ(parsed->net_tx, original.net_tx);
+    EXPECT_DOUBLE_EQ(parsed->values[tsup::CPU],    original.values[tsup::CPU]);
+    EXPECT_DOUBLE_EQ(parsed->values[tsup::MEM],    original.values[tsup::MEM]);
+    EXPECT_DOUBLE_EQ(parsed->values[tsup::RX], original.values[tsup::RX]);
+    EXPECT_DOUBLE_EQ(parsed->values[tsup::TX], original.values[tsup::TX]);
 }
 
 TEST(LeafPacket, RoundTripsThroughTheWireFormat) {
     LeafPacket original;
+    original.values.assign(tsup::sys().size(), 0.0);
     original.node_id      = "leaf-07";
     original.timestamp_ms = 1700000000123LL;
-    original.cpu          = 0.123456789;
-    original.mem          = 0.987654321;
-    original.net_rx       = 0.5;
-    original.net_tx       = 0.25;
+    original.values[tsup::CPU]          = 0.123456789;
+    original.values[tsup::MEM]          = 0.987654321;
+    original.values[tsup::RX]       = 0.5;
+    original.values[tsup::TX]       = 0.25;
 
-    const std::string wire = original.to_string();
+    const std::string wire = original.to_string(tsup::sys());
     EXPECT_EQ(wire.find(": "), std::string::npos) << "the wire format must be compact";
     EXPECT_EQ(wire.front(), '{');
 
     std::string err;
-    const auto parsed = LeafPacket::from_string(wire, &err);
+    const auto parsed = LeafPacket::from_string(wire, tsup::sys(), &err);
     ASSERT_TRUE(parsed.has_value()) << err;
-    EXPECT_DOUBLE_EQ(parsed->cpu, original.cpu) << "doubles must survive the text round trip";
-    EXPECT_DOUBLE_EQ(parsed->mem, original.mem);
+    EXPECT_DOUBLE_EQ(parsed->values[tsup::CPU], original.values[tsup::CPU]) << "doubles must survive the text round trip";
+    EXPECT_DOUBLE_EQ(parsed->values[tsup::MEM], original.values[tsup::MEM]);
 }
 
 TEST(LeafPacket, AcceptsTheRangeBoundaries) {
@@ -255,7 +268,7 @@ TEST(LeafPacket, AcceptsTheRangeBoundaries) {
     j["mem"] = 1.0;
 
     std::string err;
-    EXPECT_TRUE(LeafPacket::from_json(j, &err).has_value()) << err;
+    EXPECT_TRUE(LeafPacket::from_json(j, tsup::sys(), &err).has_value()) << err;
 }
 
 TEST(LeafPacket, RejectsMissingFields) {
@@ -273,7 +286,7 @@ TEST(LeafPacket, RejectsOutOfRangeMetrics) {
             j[key] = bad;
 
             std::string err;
-            const auto p = LeafPacket::from_json(j, &err);
+            const auto p = LeafPacket::from_json(j, tsup::sys(), &err);
             EXPECT_FALSE(p.has_value()) << "accepted " << key << " = " << bad;
             EXPECT_NE(err.find("out of range"), std::string::npos) << err;
         }
@@ -285,7 +298,7 @@ TEST(LeafPacket, RejectsNonFiniteMetrics) {
     j["cpu"] = std::numeric_limits<double>::infinity();
 
     std::string err;
-    EXPECT_FALSE(LeafPacket::from_json(j, &err).has_value());
+    EXPECT_FALSE(LeafPacket::from_json(j, tsup::sys(), &err).has_value());
     EXPECT_NE(err.find("finite"), std::string::npos) << err;
 }
 
@@ -294,7 +307,7 @@ TEST(LeafPacket, RejectsFractionalTimestamp) {
     j["timestamp_ms"] = 1700000000000.5;
 
     std::string err;
-    EXPECT_FALSE(LeafPacket::from_json(j, &err).has_value());
+    EXPECT_FALSE(LeafPacket::from_json(j, tsup::sys(), &err).has_value());
     EXPECT_NE(err.find("integer"), std::string::npos) << err;
 }
 
@@ -303,7 +316,7 @@ TEST(LeafPacket, RejectsNegativeTimestamp) {
     j["timestamp_ms"] = -1;
 
     std::string err;
-    EXPECT_FALSE(LeafPacket::from_json(j, &err).has_value());
+    EXPECT_FALSE(LeafPacket::from_json(j, tsup::sys(), &err).has_value());
     EXPECT_NE(err.find("negative"), std::string::npos) << err;
 }
 
@@ -312,7 +325,7 @@ TEST(LeafPacket, RejectsEmptyNodeId) {
     j["node_id"] = "";
 
     std::string err;
-    EXPECT_FALSE(LeafPacket::from_json(j, &err).has_value());
+    EXPECT_FALSE(LeafPacket::from_json(j, tsup::sys(), &err).has_value());
     EXPECT_FALSE(err.empty());
 }
 
@@ -326,7 +339,7 @@ TEST(LeafPacket, RejectsMalformedText) {
     };
     for (const char* text : bad_inputs) {
         std::string err;
-        EXPECT_FALSE(LeafPacket::from_string(text, &err).has_value()) << "accepted: " << text;
+        EXPECT_FALSE(LeafPacket::from_string(text, tsup::sys(), &err).has_value()) << "accepted: " << text;
         EXPECT_NE(err.find("malformed JSON"), std::string::npos) << err;
     }
 }
@@ -334,7 +347,7 @@ TEST(LeafPacket, RejectsMalformedText) {
 TEST(LeafPacket, RejectsNonObjectPayloads) {
     for (const char* text : {"[1,2,3]", "\"a string\"", "42", "null", "true"}) {
         std::string err;
-        EXPECT_FALSE(LeafPacket::from_string(text, &err).has_value()) << "accepted: " << text;
+        EXPECT_FALSE(LeafPacket::from_string(text, tsup::sys(), &err).has_value()) << "accepted: " << text;
         EXPECT_NE(err.find("not a JSON object"), std::string::npos) << err;
     }
 }
@@ -345,45 +358,47 @@ TEST(LeafPacket, IgnoresUnknownFields) {
     j["future_flag"] = true;
 
     std::string err;
-    EXPECT_TRUE(LeafPacket::from_json(j, &err).has_value()) << err;
+    EXPECT_TRUE(LeafPacket::from_json(j, tsup::sys(), &err).has_value()) << err;
 }
 
 TEST(LeafPacket, ErrorPointerIsOptional) {
-    EXPECT_FALSE(LeafPacket::from_string("garbage").has_value());
-    EXPECT_TRUE(LeafPacket::from_json(valid_leaf_json()).has_value());
+    EXPECT_FALSE(LeafPacket::from_string("garbage", tsup::sys()).has_value());
+    EXPECT_TRUE(LeafPacket::from_json(valid_leaf_json(), tsup::sys()).has_value());
 }
 
 // SummaryPacket
 
 TEST(SummaryPacket, RoundTripsThroughTheWireFormat) {
     SummaryPacket original;
+    original.resize(tsup::sys().size());
     original.node_id         = "inter-02";
     original.timestamp_ms    = 1700000002000LL;
     original.window_start_ms = 1700000000000LL;
     original.window_end_ms   = 1700000002000LL;
     original.child_count     = 4;
-    original.cpu_mean = 0.4;  original.cpu_max = 0.9;  original.cpu_min = 0.1;
-    original.mem_mean = 0.55; original.mem_max = 0.6;  original.mem_min = 0.5;
-    original.net_rx_mean = 0.2;  original.net_rx_max = 0.35; original.net_rx_min = 0.05;
-    original.net_tx_mean = 0.25; original.net_tx_max = 0.5;  original.net_tx_min = 0.0;
-    original.cpu_var = 0.03; original.mem_var = 0.015;
+    original.population      = 4;
+    original.values[tsup::CPU] = 0.4;  original.maxima[tsup::CPU] = 0.9;  original.minima[tsup::CPU] = 0.1;
+    original.values[tsup::MEM] = 0.55; original.maxima[tsup::MEM] = 0.6;  original.minima[tsup::MEM] = 0.5;
+    original.values[tsup::RX] = 0.2;  original.maxima[tsup::RX] = 0.35; original.minima[tsup::RX] = 0.05;
+    original.values[tsup::TX] = 0.25; original.maxima[tsup::TX] = 0.5;  original.minima[tsup::TX] = 0.0;
+    original.variances[tsup::CPU] = 0.03; original.variances[tsup::MEM] = 0.015;
     original.anomaly_score  = 0.8125;
     original.classification = classification::kAlert;
 
     std::string err;
-    const auto parsed = SummaryPacket::from_string(original.to_string(), &err);
+    const auto parsed = SummaryPacket::from_string(original.to_string(tsup::sys()), tsup::sys(), &err);
     ASSERT_TRUE(parsed.has_value()) << err;
 
     EXPECT_EQ(parsed->node_id, original.node_id);
     EXPECT_EQ(parsed->window_start_ms, original.window_start_ms);
     EXPECT_EQ(parsed->window_end_ms,   original.window_end_ms);
     EXPECT_EQ(parsed->child_count,     original.child_count);
-    EXPECT_DOUBLE_EQ(parsed->cpu_mean,      original.cpu_mean);
-    EXPECT_DOUBLE_EQ(parsed->cpu_max,       original.cpu_max);
-    EXPECT_DOUBLE_EQ(parsed->cpu_min,       original.cpu_min);
-    EXPECT_DOUBLE_EQ(parsed->net_tx_min,    original.net_tx_min);
-    EXPECT_DOUBLE_EQ(parsed->cpu_var,       original.cpu_var);
-    EXPECT_DOUBLE_EQ(parsed->mem_var,       original.mem_var);
+    EXPECT_DOUBLE_EQ(parsed->values[tsup::CPU],      original.values[tsup::CPU]);
+    EXPECT_DOUBLE_EQ(parsed->maxima[tsup::CPU],       original.maxima[tsup::CPU]);
+    EXPECT_DOUBLE_EQ(parsed->minima[tsup::CPU],       original.minima[tsup::CPU]);
+    EXPECT_DOUBLE_EQ(parsed->minima[tsup::TX],    original.minima[tsup::TX]);
+    EXPECT_DOUBLE_EQ(parsed->variances[tsup::CPU],       original.variances[tsup::CPU]);
+    EXPECT_DOUBLE_EQ(parsed->variances[tsup::MEM],       original.variances[tsup::MEM]);
     EXPECT_DOUBLE_EQ(parsed->anomaly_score, original.anomaly_score);
     EXPECT_EQ(parsed->classification, original.classification);
 }
@@ -402,7 +417,7 @@ TEST(SummaryPacket, AcceptsTheNotComputedScoreSentinel) {
     j["classification"] = "NORMAL";
 
     std::string err;
-    const auto p = SummaryPacket::from_json(j, &err);
+    const auto p = SummaryPacket::from_json(j, tsup::sys(), &err);
     ASSERT_TRUE(p.has_value()) << err;
     EXPECT_DOUBLE_EQ(p->anomaly_score, -1.0);
 }
@@ -413,7 +428,7 @@ TEST(SummaryPacket, AcceptsBothAggregationShapes) {
         j["aggregation"] = shape;
 
         std::string err;
-        const auto p = SummaryPacket::from_json(j, &err);
+        const auto p = SummaryPacket::from_json(j, tsup::sys(), &err);
         ASSERT_TRUE(p.has_value()) << err;
         EXPECT_EQ(p->aggregation, std::string(shape));
     }
@@ -425,7 +440,7 @@ TEST(SummaryPacket, RejectsAnUnknownAggregationShape) {
         j["aggregation"] = bad;
 
         std::string err;
-        EXPECT_FALSE(SummaryPacket::from_json(j, &err).has_value()) << bad;
+        EXPECT_FALSE(SummaryPacket::from_json(j, tsup::sys(), &err).has_value()) << bad;
         EXPECT_NE(err.find("aggregation"), std::string::npos) << err;
     }
 }
@@ -436,7 +451,7 @@ TEST(SummaryPacket, RejectsOutOfRangeScore) {
         j["anomaly_score"] = bad;
 
         std::string err;
-        EXPECT_FALSE(SummaryPacket::from_json(j, &err).has_value()) << "accepted " << bad;
+        EXPECT_FALSE(SummaryPacket::from_json(j, tsup::sys(), &err).has_value()) << "accepted " << bad;
         EXPECT_NE(err.find("anomaly_score"), std::string::npos) << err;
     }
 }
@@ -447,7 +462,7 @@ TEST(SummaryPacket, RejectsUnknownClassificationLabel) {
         j["classification"] = bad;
 
         std::string err;
-        EXPECT_FALSE(SummaryPacket::from_json(j, &err).has_value()) << "accepted '" << bad << "'";
+        EXPECT_FALSE(SummaryPacket::from_json(j, tsup::sys(), &err).has_value()) << "accepted '" << bad << "'";
         EXPECT_NE(err.find("classification"), std::string::npos) << err;
     }
 }
@@ -458,7 +473,7 @@ TEST(SummaryPacket, RejectsInvertedWindow) {
     j["window_end_ms"]   = 1700000000000LL;
 
     std::string err;
-    EXPECT_FALSE(SummaryPacket::from_json(j, &err).has_value());
+    EXPECT_FALSE(SummaryPacket::from_json(j, tsup::sys(), &err).has_value());
     EXPECT_NE(err.find("window"), std::string::npos) << err;
 }
 
@@ -468,7 +483,7 @@ TEST(SummaryPacket, AcceptsAnInstantaneousWindow) {
     j["window_end_ms"]   = 1700000000000LL;
 
     std::string err;
-    EXPECT_TRUE(SummaryPacket::from_json(j, &err).has_value()) << err;
+    EXPECT_TRUE(SummaryPacket::from_json(j, tsup::sys(), &err).has_value()) << err;
 }
 
 TEST(SummaryPacket, RejectsNegativeChildCount) {
@@ -476,8 +491,35 @@ TEST(SummaryPacket, RejectsNegativeChildCount) {
     j["child_count"] = -1;
 
     std::string err;
-    EXPECT_FALSE(SummaryPacket::from_json(j, &err).has_value());
+    EXPECT_FALSE(SummaryPacket::from_json(j, tsup::sys(), &err).has_value());
     EXPECT_NE(err.find("child_count"), std::string::npos) << err;
+}
+
+// The population is the children plus at most the node's own reading. Anything
+// else means the count and the statistics came from different arithmetic, which
+// is the discrepancy the field exists to make impossible.
+TEST(SummaryPacket, RejectsAPopulationThatCannotComeFromItsChildren) {
+    std::string err;
+
+    json too_small = valid_summary_json();
+    too_small["population"] = 2;   // three children reported
+    EXPECT_FALSE(SummaryPacket::from_json(too_small, tsup::sys(), &err).has_value());
+    EXPECT_NE(err.find("population"), std::string::npos) << err;
+
+    json too_big = valid_summary_json();
+    too_big["population"] = 5;
+    EXPECT_FALSE(SummaryPacket::from_json(too_big, tsup::sys(), &err).has_value());
+    EXPECT_NE(err.find("population"), std::string::npos) << err;
+}
+
+TEST(SummaryPacket, AcceptsAPopulationWithAndWithoutTheOwnReading) {
+    json without = valid_summary_json();
+    without["population"] = 3;   // the intermediate contributed nothing
+    EXPECT_TRUE(SummaryPacket::from_json(without, tsup::sys()).has_value());
+
+    json with = valid_summary_json();
+    with["population"] = 4;
+    EXPECT_TRUE(SummaryPacket::from_json(with, tsup::sys()).has_value());
 }
 
 TEST(SummaryPacket, RejectsInconsistentStats) {
@@ -488,7 +530,7 @@ TEST(SummaryPacket, RejectsInconsistentStats) {
         j["cpu_mean"] = 0.5;
 
         std::string err;
-        EXPECT_FALSE(SummaryPacket::from_json(j, &err).has_value());
+        EXPECT_FALSE(SummaryPacket::from_json(j, tsup::sys(), &err).has_value());
         EXPECT_NE(err.find("inconsistent"), std::string::npos) << err;
     }
     {   
@@ -498,7 +540,7 @@ TEST(SummaryPacket, RejectsInconsistentStats) {
         j["mem_mean"] = 0.95;
 
         std::string err;
-        EXPECT_FALSE(SummaryPacket::from_json(j, &err).has_value());
+        EXPECT_FALSE(SummaryPacket::from_json(j, tsup::sys(), &err).has_value());
         EXPECT_NE(err.find("inconsistent"), std::string::npos) << err;
     }
 }
@@ -506,12 +548,13 @@ TEST(SummaryPacket, RejectsInconsistentStats) {
 TEST(SummaryPacket, AcceptsDegenerateStatsFromASingleChild) {
     json j = valid_summary_json();
     j["child_count"] = 1;
+    j["population"]  = 2;   // that child and the node's own reading
     j["cpu_mean"] = 0.42;
     j["cpu_max"]  = 0.42;
     j["cpu_min"]  = 0.42;
 
     std::string err;
-    EXPECT_TRUE(SummaryPacket::from_json(j, &err).has_value()) << err;
+    EXPECT_TRUE(SummaryPacket::from_json(j, tsup::sys(), &err).has_value()) << err;
 }
 
 TEST(SummaryPacket, RejectsOutOfRangeAggregates) {
@@ -520,14 +563,14 @@ TEST(SummaryPacket, RejectsOutOfRangeAggregates) {
         j[key] = 1.5;
 
         std::string err;
-        EXPECT_FALSE(SummaryPacket::from_json(j, &err).has_value()) << "accepted " << key;
+        EXPECT_FALSE(SummaryPacket::from_json(j, tsup::sys(), &err).has_value()) << "accepted " << key;
         EXPECT_FALSE(err.empty());
     }
 }
 
 TEST(SummaryPacket, RejectsMalformedText) {
     std::string err;
-    EXPECT_FALSE(SummaryPacket::from_string("{oops", &err).has_value());
+    EXPECT_FALSE(SummaryPacket::from_string("{oops", tsup::sys(), &err).has_value());
     EXPECT_NE(err.find("malformed JSON"), std::string::npos) << err;
 }
 

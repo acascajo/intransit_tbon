@@ -1,5 +1,9 @@
 #include <gtest/gtest.h>
 
+#include "support/Metrics.hpp"
+
+#include <tbon/metrics/ProcMetricsSource.hpp>
+
 #include <LeafNode.hpp>
 #include <tbon/util/Logger.hpp>
 
@@ -19,7 +23,7 @@ using namespace std::chrono_literals;
 
 namespace {
 
-constexpr long long kGigabit = 1000000000LL;   // bit/s
+constexpr double kGigabitBytes = 125000000.0;   // a gigabit link, in bytes/s
 constexpr long long kSomeTimestamp = 1755600000000LL;
 
 class FakeSource : public IMetricsSource {
@@ -29,6 +33,7 @@ public:
     explicit FakeSource(Behaviour behaviour) : behaviour_(std::move(behaviour)) {}
 
     bool read(MetricSample& out) override {
+        out.prepare(tsup::sys().size());
         const int call = calls_.fetch_add(1);
         return behaviour_(out, call);
     }
@@ -44,10 +49,11 @@ private:
 
 MetricSample usable_sample() {
     MetricSample s{};
-    s.cpu_usage    = 0.25;
-    s.mem_usage    = 0.50;
-    s.net_rx_bytes_per_s   = 0.0;
-    s.net_tx_bytes_per_s   = 0.0;
+    s.prepare(tsup::sys().size());
+    s.values[tsup::CPU]    = 0.25;
+    s.values[tsup::MEM]    = 0.50;
+    s.values[tsup::RX]   = 0.0;
+    s.values[tsup::TX]   = 0.0;
     s.timestamp_ms = kSomeTimestamp;
     return s;
 }
@@ -57,7 +63,6 @@ Config leaf_config() {
     cfg.node_id                   = "leaf-01";
     cfg.parent_host               = "127.0.0.1";
     cfg.parent_port               = 9; 
-    cfg.net_max_bps               = kGigabit;
     cfg.sample_interval           = 10ms;
     cfg.reconnect_backoff_initial = 50ms;
     cfg.reconnect_backoff_max     = 200ms;
@@ -93,68 +98,30 @@ protected:
 // normalisation (pure) 
 
 TEST(LeafNormalise, ScalesTrafficAgainstTheConfiguredCeiling) {
-    EXPECT_DOUBLE_EQ(leaf::normalise_rate(12500000.0, kGigabit), 0.1);
-    EXPECT_DOUBLE_EQ(leaf::normalise_rate(62500000.0, kGigabit), 0.5);
+    EXPECT_DOUBLE_EQ(leaf::normalise(12500000.0, kGigabitBytes), 0.1);
+    EXPECT_DOUBLE_EQ(leaf::normalise(62500000.0, kGigabitBytes), 0.5);
 }
 
 
-TEST(LeafNormalise, ReadsTheCeilingAsBitsAndTheSampleAsBytes) {
-    EXPECT_DOUBLE_EQ(leaf::normalise_rate(125000000.0, kGigabit), 1.0);
-    EXPECT_DOUBLE_EQ(leaf::normalise_rate(1000000000.0 / 8.0, kGigabit), 1.0);
+// The ceiling is in the units the source produces, so there is no conversion to
+// get wrong: a gigabit link is declared as the bytes per second it carries.
+TEST(LeafNormalise, DividesByTheDeclaredCeiling) {
+    EXPECT_DOUBLE_EQ(leaf::normalise(kGigabitBytes, kGigabitBytes), 1.0);
+    EXPECT_DOUBLE_EQ(leaf::normalise(kGigabitBytes / 4.0, kGigabitBytes), 0.25);
+    EXPECT_DOUBLE_EQ(leaf::normalise(0.5, 1.0), 0.5);
+    EXPECT_DOUBLE_EQ(leaf::normalise(75.0, 150.0), 0.5);
 }
 
 TEST(LeafNormalise, SaturatesInsteadOfExceedingOne) {
-    EXPECT_DOUBLE_EQ(leaf::normalise_rate(250000000.0, kGigabit), 1.0);
-    EXPECT_DOUBLE_EQ(leaf::normalise_rate(1e18, kGigabit), 1.0);
+    EXPECT_DOUBLE_EQ(leaf::normalise(2 * kGigabitBytes, kGigabitBytes), 1.0);
+    EXPECT_DOUBLE_EQ(leaf::normalise(1e18, kGigabitBytes), 1.0);
 }
 
-TEST(LeafNormalise, TreatsUnusableInputAsNoTraffic) {
-    EXPECT_DOUBLE_EQ(leaf::normalise_rate(-1.0, kGigabit), 0.0);
-    EXPECT_DOUBLE_EQ(leaf::normalise_rate(std::nan(""), kGigabit), 0.0);
-    EXPECT_DOUBLE_EQ(leaf::normalise_rate(1000.0, 0), 0.0);
-    EXPECT_DOUBLE_EQ(leaf::normalise_rate(1000.0, -5), 0.0);
-}
-
-
-// link speed advisory (pure) 
-
-TEST(LeafLinkSpeed, ParsesWhatTheInterfaceReports) {
-    EXPECT_EQ(leaf::parse_link_speed_mbps("1000\n"), 1000);
-    EXPECT_EQ(leaf::parse_link_speed_mbps("  40  "), 40);
-    EXPECT_EQ(leaf::parse_link_speed_mbps("-1\n"), -1);
-}
-
-TEST(LeafLinkSpeed, RejectsWhatIsNotANumber) {
-    EXPECT_FALSE(leaf::parse_link_speed_mbps("").has_value());
-    EXPECT_FALSE(leaf::parse_link_speed_mbps("   ").has_value());
-    EXPECT_FALSE(leaf::parse_link_speed_mbps("abc").has_value());
-    EXPECT_FALSE(leaf::parse_link_speed_mbps("12x").has_value());
-    EXPECT_FALSE(leaf::parse_link_speed_mbps("-").has_value());
-}
-
-
-TEST(LeafLinkSpeed, SaysNothingWhenTheInterfaceReportsNoSpeed) {
-    EXPECT_FALSE(leaf::link_speed_advice(kGigabit, -1).has_value());
-    EXPECT_FALSE(leaf::link_speed_advice(kGigabit, 0).has_value());
-    EXPECT_FALSE(leaf::link_speed_advice(kGigabit, 99999999999LL).has_value());
-}
-
-TEST(LeafLinkSpeed, SaysNothingWhenTheCeilingIsPlausible) {
-    EXPECT_FALSE(leaf::link_speed_advice(kGigabit, 1000).has_value());
-    EXPECT_FALSE(leaf::link_speed_advice(kGigabit / 2, 1000).has_value());
-}
-
-TEST(LeafLinkSpeed, AdvisesWhenTheCeilingIsAboveTheLink) {
-    const auto advice = leaf::link_speed_advice(2 * kGigabit, 1000);
-    ASSERT_TRUE(advice.has_value());
-    EXPECT_NE(advice->find("net_max_bps"), std::string::npos);
-    EXPECT_NE(advice->find("1000000000"), std::string::npos);
-}
-
-TEST(LeafLinkSpeed, AdvisesWhenTheCeilingIsFarBelowTheLink) {
-    const auto advice = leaf::link_speed_advice(kGigabit / 10, 1000);
-    ASSERT_TRUE(advice.has_value());
-    EXPECT_NE(advice->find("far below"), std::string::npos);
+TEST(LeafNormalise, TreatsUnusableInputAsNothing) {
+    EXPECT_DOUBLE_EQ(leaf::normalise(-1.0, kGigabitBytes), 0.0);
+    EXPECT_DOUBLE_EQ(leaf::normalise(std::nan(""), kGigabitBytes), 0.0);
+    EXPECT_DOUBLE_EQ(leaf::normalise(1000.0, 0.0), 0.0);
+    EXPECT_DOUBLE_EQ(leaf::normalise(1000.0, -5.0), 0.0);
 }
 
 
@@ -162,7 +129,7 @@ TEST(LeafLinkSpeed, AdvisesWhenTheCeilingIsFarBelowTheLink) {
 
 
 TEST_F(LeafTest, DiscardsTheFirstReading) {
-    LeafNode node(leaf_config(), std::make_unique<FakeSource>([](MetricSample& out, int call) {
+    LeafNode node(leaf_config(), tsup::sys(), std::make_unique<FakeSource>([](MetricSample& out, int call) {
         if (call == 0) return false;
         out = usable_sample();
         return true;
@@ -177,7 +144,7 @@ TEST_F(LeafTest, DiscardsTheFirstReading) {
 }
 
 TEST_F(LeafTest, RecoversAfterAnInvalidReadingInTheMiddle) {
-    LeafNode node(leaf_config(), std::make_unique<FakeSource>([](MetricSample& out, int call) {
+    LeafNode node(leaf_config(), tsup::sys(), std::make_unique<FakeSource>([](MetricSample& out, int call) {
         if (call == 1) return false;
         out = usable_sample();
         return true;
@@ -191,7 +158,7 @@ TEST_F(LeafTest, RecoversAfterAnInvalidReadingInTheMiddle) {
 }
 
 TEST_F(LeafTest, CarriesTheNodeIdAndTheTimestampOfTheSample) {
-    LeafNode node(leaf_config(), always_good());
+    LeafNode node(leaf_config(), tsup::sys(), always_good());
 
     const auto packet = node.build_sample();
     ASSERT_TRUE(packet.has_value());
@@ -200,40 +167,40 @@ TEST_F(LeafTest, CarriesTheNodeIdAndTheTimestampOfTheSample) {
 }
 
 TEST_F(LeafTest, NormalisesEveryMetricIntoTheUnitInterval) {
-    LeafNode node(leaf_config(), std::make_unique<FakeSource>([](MetricSample& out, int) {
+    LeafNode node(leaf_config(), tsup::sys(), std::make_unique<FakeSource>([](MetricSample& out, int) {
         out = usable_sample();
-        out.net_rx_bytes_per_s = 12500000.0;    // 100 Mbit/s 
-        out.net_tx_bytes_per_s = 250000000.0;   // 2 Gbit/s
+        out.values[tsup::RX] = 12500000.0;    // 100 Mbit/s 
+        out.values[tsup::TX] = 250000000.0;   // 2 Gbit/s
         return true;
     }));
 
     const auto packet = node.build_sample();
     ASSERT_TRUE(packet.has_value());
-    EXPECT_DOUBLE_EQ(packet->cpu, 0.25);
-    EXPECT_DOUBLE_EQ(packet->mem, 0.50);
-    EXPECT_DOUBLE_EQ(packet->net_rx, 0.1);
-    EXPECT_DOUBLE_EQ(packet->net_tx, 1.0);
+    EXPECT_DOUBLE_EQ(packet->values[tsup::CPU], 0.25);
+    EXPECT_DOUBLE_EQ(packet->values[tsup::MEM], 0.50);
+    EXPECT_DOUBLE_EQ(packet->values[tsup::RX], 0.1);
+    EXPECT_DOUBLE_EQ(packet->values[tsup::TX], 1.0);
 }
 
 
 TEST_F(LeafTest, ClampsMetricsThatFallJustOutsideTheUnitInterval) {
-    LeafNode node(leaf_config(), std::make_unique<FakeSource>([](MetricSample& out, int) {
+    LeafNode node(leaf_config(), tsup::sys(), std::make_unique<FakeSource>([](MetricSample& out, int) {
         out = usable_sample();
-        out.cpu_usage = 1.02;
-        out.mem_usage = -0.01;
+        out.values[tsup::CPU] = 1.02;
+        out.values[tsup::MEM] = -0.01;
         return true;
     }));
 
     const auto packet = node.build_sample();
     ASSERT_TRUE(packet.has_value());
-    EXPECT_DOUBLE_EQ(packet->cpu, 1.0);
-    EXPECT_DOUBLE_EQ(packet->mem, 0.0);
+    EXPECT_DOUBLE_EQ(packet->values[tsup::CPU], 1.0);
+    EXPECT_DOUBLE_EQ(packet->values[tsup::MEM], 0.0);
 }
 
 TEST_F(LeafTest, DiscardsAReadingWithANonFiniteValue) {
-    LeafNode node(leaf_config(), std::make_unique<FakeSource>([](MetricSample& out, int) {
+    LeafNode node(leaf_config(), tsup::sys(), std::make_unique<FakeSource>([](MetricSample& out, int) {
         out = usable_sample();
-        out.cpu_usage = std::nan("");
+        out.values[tsup::CPU] = std::nan("");
         return true;
     }));
 
@@ -242,7 +209,7 @@ TEST_F(LeafTest, DiscardsAReadingWithANonFiniteValue) {
 }
 
 TEST_F(LeafTest, DiscardsAReadingWithoutATimestamp) {
-    LeafNode node(leaf_config(), std::make_unique<FakeSource>([](MetricSample& out, int call) {
+    LeafNode node(leaf_config(), tsup::sys(), std::make_unique<FakeSource>([](MetricSample& out, int call) {
         out = usable_sample();
         out.timestamp_ms = (call == 0) ? 0 : -1;
         return true;
@@ -254,7 +221,7 @@ TEST_F(LeafTest, DiscardsAReadingWithoutATimestamp) {
 }
 
 TEST_F(LeafTest, SurvivesASourceThatIsNotThere) {
-    LeafNode node(leaf_config(), nullptr);
+    LeafNode node(leaf_config(), tsup::sys(), nullptr);
     EXPECT_FALSE(node.build_sample().has_value());
     EXPECT_EQ(node.stats().samples_discarded, 1u);
 }
@@ -269,7 +236,7 @@ TEST_F(LeafTest, SamplesPeriodicallyAndStopsCleanly) {
     });
     FakeSource* probe = source.get();
 
-    LeafNode node(leaf_config(), std::move(source));
+    LeafNode node(leaf_config(), tsup::sys(), std::move(source));
 
     std::atomic<bool> returned{false};
     std::thread runner([&] {
@@ -296,7 +263,7 @@ TEST_F(LeafTest, KeepsSamplingAfterAnUnusableReading) {
     });
     FakeSource* probe = source.get();
 
-    LeafNode node(leaf_config(), std::move(source));
+    LeafNode node(leaf_config(), tsup::sys(), std::move(source));
 
     std::thread runner([&] { node.run(); });
     EXPECT_TRUE(wait_for([&] { return probe->calls() >= 6; }));
@@ -309,7 +276,7 @@ TEST_F(LeafTest, KeepsSamplingAfterAnUnusableReading) {
 }
 
 TEST_F(LeafTest, HonoursAStopThatArrivesBeforeItStarts) {
-    LeafNode node(leaf_config(), always_good());
+    LeafNode node(leaf_config(), tsup::sys(), always_good());
     node.stop();
 
     std::atomic<bool> returned{false};
@@ -369,53 +336,42 @@ protected:
 
 } // namespace
 
-TEST_F(LeafLinkSpeedFileTest, WarnsWhenTheCeilingContradictsTheInterface) {
+// The advice lives in ProcMetricsSource now: it is the only thing here that
+// knows an interface exists. It emits it when it binds to the vocabulary.
+TEST_F(LeafLinkSpeedFileTest, TheSourceWarnsWhenTheCeilingContradictsTheInterface) {
     write_speed("eth0", "1000\n");
 
-    Config cfg = leaf_config();
-    cfg.net_iface   = "eth0";
-    cfg.net_max_bps = kGigabit / 10;
+    auto narrow = tbon::Vocabulary::from_json(nlohmann::json::parse(R"({
+        "vocabulary": "narrow-net",
+        "metrics": [
+            {"name": "cpu",    "ceiling": 1, "aggregate": "mean"},
+            {"name": "mem",    "ceiling": 1, "aggregate": "mean"},
+            {"name": "net_rx", "ceiling": 12500000, "aggregate": "mean"},
+            {"name": "net_tx", "ceiling": 12500000, "aggregate": "mean"}
+        ]
+    })"));
+    ASSERT_TRUE(narrow.has_value());
 
-    LeafNode node(cfg, always_good());
-    node.set_sys_root(root_.string());
-    node.check_link_speed();
+    ProcMetricsSource source(*narrow, "eth0", "/proc", root_.string());
+    EXPECT_TRUE(source.usable());
 
     const std::string log = log_contents();
     EXPECT_NE(log.find("[WARN "), std::string::npos) << log;
-    EXPECT_NE(log.find("net_max_bps"), std::string::npos) << log;
+    EXPECT_NE(log.find("ceiling"), std::string::npos) << log;
 }
 
-TEST_F(LeafLinkSpeedFileTest, StaysQuietWhenTheInterfaceExposesNoSpeed) {
-    Config cfg = leaf_config();
-    cfg.net_iface = "veth123";   
-
-    LeafNode node(cfg, always_good());
-    node.set_sys_root(root_.string());
-    node.check_link_speed();
-
+TEST_F(LeafLinkSpeedFileTest, TheSourceStaysQuietWhenTheInterfaceExposesNoSpeed) {
+    ProcMetricsSource source(tsup::sys(), "veth123", "/proc", root_.string());
     EXPECT_EQ(log_contents().find("[WARN "), std::string::npos) << log_contents();
 }
 
-TEST_F(LeafLinkSpeedFileTest, StaysQuietWhenTheInterfaceIsVirtual) {
+TEST_F(LeafLinkSpeedFileTest, TheSourceStaysQuietWhenTheInterfaceIsVirtual) {
     write_speed("wlan0", "-1\n");
-
-    Config cfg = leaf_config();
-    cfg.net_iface = "wlan0";
-
-    LeafNode node(cfg, always_good());
-    node.set_sys_root(root_.string());
-    node.check_link_speed();
-
+    ProcMetricsSource source(tsup::sys(), "wlan0", "/proc", root_.string());
     EXPECT_EQ(log_contents().find("[WARN "), std::string::npos) << log_contents();
 }
 
-TEST_F(LeafLinkSpeedFileTest, SkipsTheCheckWhenNoInterfaceIsNamed) {
-    Config cfg = leaf_config();
-    cfg.net_iface = "";
-
-    LeafNode node(cfg, always_good());
-    node.set_sys_root(root_.string());
-    node.check_link_speed();
-
+TEST_F(LeafLinkSpeedFileTest, TheSourceSkipsTheCheckWhenNoInterfaceIsNamed) {
+    ProcMetricsSource source(tsup::sys(), "", "/proc", root_.string());
     EXPECT_EQ(log_contents().find("[WARN "), std::string::npos) << log_contents();
 }

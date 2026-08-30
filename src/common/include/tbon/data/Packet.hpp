@@ -1,4 +1,6 @@
 #pragma once
+#include <tbon/metrics/Vocabulary.hpp>
+
 #include <nlohmann/json.hpp>
 #include <cstdint>
 #include <optional>
@@ -28,8 +30,8 @@ bool is_valid(std::string_view label);
 
 
 namespace aggregation {
-inline constexpr const char* kWindow = "window";  
-inline constexpr const char* kReport = "report";   
+inline constexpr const char* kWindow = "window";
+inline constexpr const char* kReport = "report";
 
 enum class Shape { WINDOW, REPORT };
 
@@ -55,36 +57,34 @@ uint32_t crc32(const std::vector<uint8_t>& bytes);
 } // namespace codec
 
 
+
 struct LeafPacket {
-    std::string node_id;
-    long long   timestamp_ms = 0;
-    double      cpu     = 0.0;  // [0, 1]
-    double      mem     = 0.0;  // [0, 1]
-    double      net_rx  = 0.0;  // normalizado [0, 1]
-    double      net_tx  = 0.0;  // normalizado [0, 1]
+    std::string         node_id;
+    long long           timestamp_ms = 0;
+    std::vector<double> values;
 
     static std::optional<LeafPacket> from_json(const nlohmann::json& j,
-                                               std::string* error = nullptr);
-    static std::optional<LeafPacket> from_string(std::string_view text,
-                                                 std::string* error = nullptr);
-    nlohmann::json to_json()   const;
-    std::string    to_string() const;   
+                                               const Vocabulary&     vocab,
+                                               std::string*          error = nullptr);
+    static std::optional<LeafPacket> from_string(std::string_view  text,
+                                                 const Vocabulary& vocab,
+                                                 std::string*      error = nullptr);
+    nlohmann::json to_json(const Vocabulary& vocab)   const;
+    std::string    to_string(const Vocabulary& vocab) const;
 };
 
 struct SummaryPacket {
     std::string node_id;
-    long long   timestamp_ms    = 0;   
-    long long   window_start_ms = 0;   
+    long long   timestamp_ms    = 0;
+    long long   window_start_ms = 0;
     long long   window_end_ms   = 0;
-    int         child_count     = 0;   
+    int         child_count     = 0;
+    int         population      = 0;
 
-    double cpu_mean = 0.0, cpu_max = 0.0, cpu_min = 0.0;
-    double mem_mean = 0.0, mem_max = 0.0, mem_min = 0.0;
-    double net_rx_mean = 0.0, net_rx_max = 0.0, net_rx_min = 0.0;
-    double net_tx_mean = 0.0, net_tx_max = 0.0, net_tx_min = 0.0;
-
-    double cpu_var = 0.0;
-    double mem_var = 0.0;
+    std::vector<double> values;
+    std::vector<double> maxima;
+    std::vector<double> minima;
+    std::vector<double> variances;
 
     // Resultado de la inferencia, si está en negativo no computado, de lo contrario [0, 1].
     double      anomaly_score = -1.0;
@@ -92,19 +92,23 @@ struct SummaryPacket {
 
     std::string aggregation = tbon::aggregation::kWindow;
 
+    void resize(std::size_t metrics);
+
     static std::optional<SummaryPacket> from_json(const nlohmann::json& j,
-                                                  std::string* error = nullptr);
-    static std::optional<SummaryPacket> from_string(std::string_view text,
-                                                    std::string* error = nullptr);
-    nlohmann::json to_json()   const;
-    std::string    to_string() const;
+                                                  const Vocabulary&     vocab,
+                                                  std::string*          error = nullptr);
+    static std::optional<SummaryPacket> from_string(std::string_view  text,
+                                                    const Vocabulary& vocab,
+                                                    std::string*      error = nullptr);
+    nlohmann::json to_json(const Vocabulary& vocab)   const;
+    std::string    to_string(const Vocabulary& vocab) const;
 };
 
 // Paquete del modelo de inferencia, serializado en ONNX. Se envía desde el nodo raíz a los nodos intermedios.
 struct ModelPacket {
     std::string          version;
     std::vector<uint8_t> onnx_bytes;
-    uint32_t             crc = 0;   
+    uint32_t             crc = 0;
 
     void seal();
 

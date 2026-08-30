@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "support/Metrics.hpp"
+
 #include <AlertStore.hpp>
 #include <RootNode.hpp>
 #include <tbon/util/Logger.hpp>
@@ -32,15 +34,17 @@ SummaryPacket make_summary(const std::string& node_id,
                            const char*        label = classification::kNormal,
                            double             score = -1.0) {
     SummaryPacket p;
+    p.resize(tsup::sys().size());
     p.node_id         = node_id;
     p.timestamp_ms    = kSomeTimestamp;
     p.window_start_ms = kSomeTimestamp - 2000;
     p.window_end_ms   = kSomeTimestamp;
     p.child_count     = 3;
-    p.cpu_mean = 0.4; p.cpu_max = 0.9; p.cpu_min = 0.1;
-    p.mem_mean = 0.5; p.mem_max = 0.6; p.mem_min = 0.2;
-    p.net_rx_mean = 0.3; p.net_rx_max = 0.7; p.net_rx_min = 0.0;
-    p.net_tx_mean = 0.2; p.net_tx_max = 0.4; p.net_tx_min = 0.1;
+    p.population      = 3;
+    p.values[tsup::CPU] = 0.4; p.maxima[tsup::CPU] = 0.9; p.minima[tsup::CPU] = 0.1;
+    p.values[tsup::MEM] = 0.5; p.maxima[tsup::MEM] = 0.6; p.minima[tsup::MEM] = 0.2;
+    p.values[tsup::RX] = 0.3; p.maxima[tsup::RX] = 0.7; p.minima[tsup::RX] = 0.0;
+    p.values[tsup::TX] = 0.2; p.maxima[tsup::TX] = 0.4; p.minima[tsup::TX] = 0.1;
     p.anomaly_score  = score;
     p.classification = label;
     return p;
@@ -96,7 +100,7 @@ protected:
 // AlertStore: persistence round trip
 
 TEST_F(RootTest, StoreWritesARecordThatCanBeReadBack) {
-    AlertStore store(path_, kNoWarning);
+    AlertStore store(path_, kNoWarning, tsup::sys());
     std::string error;
     ASSERT_TRUE(store.open(&error)) << error;
 
@@ -119,7 +123,7 @@ TEST_F(RootTest, StoreWritesARecordThatCanBeReadBack) {
 
 
 TEST_F(RootTest, StoreKeepsTheTrainerFieldsAtTheTopLevel) {
-    AlertStore store(path_, kNoWarning);
+    AlertStore store(path_, kNoWarning, tsup::sys());
     ASSERT_TRUE(store.open());
     ASSERT_TRUE(store.record_summary(make_summary("intermediate-01")));
     store.close();
@@ -134,7 +138,7 @@ TEST_F(RootTest, StoreKeepsTheTrainerFieldsAtTheTopLevel) {
 }
 
 TEST_F(RootTest, StoreStampsTheInjectedClock) {
-    AlertStore store(path_, kNoWarning);
+    AlertStore store(path_, kNoWarning, tsup::sys());
     store.set_clock([] { return 1700000000123LL; });
     ASSERT_TRUE(store.open());
     ASSERT_TRUE(store.record_alert(make_summary("i-01", classification::kAlert, 0.95)));
@@ -147,12 +151,12 @@ TEST_F(RootTest, StoreStampsTheInjectedClock) {
 
 TEST_F(RootTest, StoreAppendsAcrossReopens) {
     {
-        AlertStore store(path_, kNoWarning);
+        AlertStore store(path_, kNoWarning, tsup::sys());
         ASSERT_TRUE(store.open());
         ASSERT_TRUE(store.record_summary(make_summary("i-01")));
     }
     {
-        AlertStore store(path_, kNoWarning);
+        AlertStore store(path_, kNoWarning, tsup::sys());
         ASSERT_TRUE(store.open());
         ASSERT_TRUE(store.record_summary(make_summary("i-02")));
     }
@@ -166,7 +170,7 @@ TEST_F(RootTest, StoreAppendsAcrossReopens) {
 // AlertStore: the two natures 
 
 TEST_F(RootTest, StoreMarksAlertsApartFromPeriodicSummaries) {
-    AlertStore store(path_, kNoWarning);
+    AlertStore store(path_, kNoWarning, tsup::sys());
     ASSERT_TRUE(store.open());
 
     ASSERT_TRUE(store.record_summary(make_summary("i-01")));
@@ -188,7 +192,7 @@ TEST_F(RootTest, StoreMarksAlertsApartFromPeriodicSummaries) {
 
 
 TEST_F(RootTest, StoreKeepsBothNaturesInOneFileInArrivalOrder) {
-    AlertStore store(path_, kNoWarning);
+    AlertStore store(path_, kNoWarning, tsup::sys());
     ASSERT_TRUE(store.open());
     for (int i = 0; i < 4; ++i) {
         const bool alert = (i % 2) == 1;
@@ -210,7 +214,7 @@ TEST_F(RootTest, StoreNeverSplitsALineUnderConcurrentWriters) {
     constexpr int kWriters       = 8;
     constexpr int kPerWriter     = 200;
 
-    AlertStore store(path_, kNoWarning);
+    AlertStore store(path_, kNoWarning, tsup::sys());
     ASSERT_TRUE(store.open());
 
     std::vector<std::thread> writers;
@@ -252,7 +256,7 @@ TEST_F(RootTest, StoreNeverSplitsALineUnderConcurrentWriters) {
 }
 
 TEST_F(RootTest, StoreEscapesNewlinesInsideAField) {
-    AlertStore store(path_, kNoWarning);
+    AlertStore store(path_, kNoWarning, tsup::sys());
     ASSERT_TRUE(store.open());
     ASSERT_TRUE(store.record_summary(make_summary("bad\nid\nwith\nnewlines")));
     store.close();
@@ -267,7 +271,7 @@ TEST_F(RootTest, StoreEscapesNewlinesInsideAField) {
 
 TEST_F(RootTest, StoreRefusesToOpenAnUnreachablePath) {
     const std::string bad = ::testing::TempDir() + "tbon_no_such_dir/alerts.jsonl";
-    AlertStore store(bad, kNoWarning);
+    AlertStore store(bad, kNoWarning, tsup::sys());
 
     std::string error;
     EXPECT_FALSE(store.open(&error));
@@ -279,7 +283,7 @@ TEST_F(RootTest, StoreRefusesToOpenAnUnreachablePath) {
 TEST_F(RootTest, StoreReportsAWriteFailureInsteadOfThrowing) {
     if (!has_full_device()) GTEST_SKIP() << "no " << kFullDevice << " on this system";
 
-    AlertStore store(kFullDevice, kNoWarning);
+    AlertStore store(kFullDevice, kNoWarning, tsup::sys());
     ASSERT_TRUE(store.open()) << "/dev/full opens fine, it only refuses writes";
 
     EXPECT_FALSE(store.record_summary(make_summary("i-01")));
@@ -298,7 +302,7 @@ TEST_F(RootTest, StoreRecoversOnceThePathBecomesWritable) {
     const fs::path file = dir / "alerts.jsonl";
     fs::remove_all(dir);
 
-    AlertStore store(file.string(), kNoWarning);
+    AlertStore store(file.string(), kNoWarning, tsup::sys());
     EXPECT_FALSE(store.open());
     EXPECT_FALSE(store.record_summary(make_summary("i-01")));
     EXPECT_EQ(store.stats().failed, 1u);
@@ -318,12 +322,12 @@ TEST_F(RootTest, StoreRecoversOnceThePathBecomesWritable) {
 // RootNode: routing 
 
 TEST_F(RootTest, NodePersistsAnAlertAsAnAlert) {
-    RootNode node(root_config());
+    RootNode node(root_config(), tsup::sys());
     std::string error;
     ASSERT_TRUE(node.start(&error)) << error;
 
     const auto pkt = make_summary("intermediate-01", classification::kAlert, 0.95);
-    node.handle_message("intermediate-01", MsgType::ALERT, pkt.to_string());
+    node.handle_message("intermediate-01", MsgType::ALERT, pkt.to_string(tsup::sys()));
     node.store().close();
 
     EXPECT_EQ(node.stats().alerts_recorded, 1u);
@@ -336,11 +340,11 @@ TEST_F(RootTest, NodePersistsAnAlertAsAnAlert) {
 }
 
 TEST_F(RootTest, NodePersistsAPeriodicSummaryAsASummary) {
-    RootNode node(root_config());
+    RootNode node(root_config(), tsup::sys());
     ASSERT_TRUE(node.start());
 
     const auto pkt = make_summary("intermediate-01", classification::kNormal, 0.2);
-    node.handle_message("intermediate-01", MsgType::SUMMARY, pkt.to_string());
+    node.handle_message("intermediate-01", MsgType::SUMMARY, pkt.to_string(tsup::sys()));
     node.store().close();
 
     EXPECT_EQ(node.stats().summaries_recorded, 1u);
@@ -353,11 +357,11 @@ TEST_F(RootTest, NodePersistsAPeriodicSummaryAsASummary) {
 
 
 TEST_F(RootTest, NodeTrustsTheClassificationOverTheMessageType) {
-    RootNode node(root_config());
+    RootNode node(root_config(), tsup::sys());
     ASSERT_TRUE(node.start());
 
     const auto pkt = make_summary("intermediate-01", classification::kAlert, 0.99);
-    node.handle_message("intermediate-01", MsgType::SUMMARY, pkt.to_string());
+    node.handle_message("intermediate-01", MsgType::SUMMARY, pkt.to_string(tsup::sys()));
     node.store().close();
 
     EXPECT_EQ(node.stats().alerts_recorded, 1u);
@@ -369,12 +373,12 @@ TEST_F(RootTest, NodeTrustsTheClassificationOverTheMessageType) {
 
 
 TEST_F(RootTest, NodeRecordsUnclassifiedWarmUpTrafficAsSummaries) {
-    RootNode node(root_config());
+    RootNode node(root_config(), tsup::sys());
     ASSERT_TRUE(node.start());
 
     for (int i = 0; i < 50; ++i) {
         const auto pkt = make_summary("intermediate-01", classification::kNormal, -1.0);
-        node.handle_message("intermediate-01", MsgType::SUMMARY, pkt.to_string());
+        node.handle_message("intermediate-01", MsgType::SUMMARY, pkt.to_string(tsup::sys()));
     }
     node.store().close();
 
@@ -384,7 +388,7 @@ TEST_F(RootTest, NodeRecordsUnclassifiedWarmUpTrafficAsSummaries) {
 }
 
 TEST_F(RootTest, NodeRejectsAMalformedPayloadWithoutDying) {
-    RootNode node(root_config());
+    RootNode node(root_config(), tsup::sys());
     ASSERT_TRUE(node.start());
 
     node.handle_message("intermediate-01", MsgType::SUMMARY, "{not json");
@@ -398,7 +402,7 @@ TEST_F(RootTest, NodeRejectsAMalformedPayloadWithoutDying) {
 }
 
 TEST_F(RootTest, NodeRejectsAMessageTravellingTowardsTheRoot) {
-    RootNode node(root_config());
+    RootNode node(root_config(), tsup::sys());
     ASSERT_TRUE(node.start());
 
     node.handle_message("intermediate-01", MsgType::LEAF_SAMPLE, "{}");
@@ -416,7 +420,7 @@ TEST_F(RootTest, NodeRefusesToStartWhenItCannotPersist) {
     Config cfg = root_config();
     cfg.alert_log_path = ::testing::TempDir() + "tbon_no_such_dir/alerts.jsonl";
 
-    RootNode node(cfg);
+    RootNode node(cfg, tsup::sys());
     std::string error;
     EXPECT_FALSE(node.start(&error));
     EXPECT_NE(error.find("alerts.jsonl"), std::string::npos)
@@ -429,11 +433,11 @@ TEST_F(RootTest, NodeCountsRecordsLostToAWriteFailure) {
     Config cfg = root_config();
     cfg.alert_log_path = kFullDevice;
 
-    RootNode node(cfg);
+    RootNode node(cfg, tsup::sys());
     ASSERT_TRUE(node.start());
 
     const auto pkt = make_summary("intermediate-01", classification::kAlert, 0.9);
-    node.handle_message("intermediate-01", MsgType::ALERT, pkt.to_string());
+    node.handle_message("intermediate-01", MsgType::ALERT, pkt.to_string(tsup::sys()));
 
     EXPECT_EQ(node.stats().persist_failures, 1u);
     EXPECT_EQ(node.stats().alerts_recorded, 0u)
@@ -443,7 +447,7 @@ TEST_F(RootTest, NodeCountsRecordsLostToAWriteFailure) {
 //  RootNode: model distribution 
 
 TEST_F(RootTest, NodeRefusesToPublishAModelItCannotRead) {
-    RootNode node(root_config());
+    RootNode node(root_config(), tsup::sys());
     ASSERT_TRUE(node.start());
 
     std::string error;
@@ -462,7 +466,7 @@ TEST_F(RootTest, NodeRefusesToPublishAModelTooBigForTheWire) {
         out << std::string(4096, 'x');
     }
 
-    RootNode node(cfg);
+    RootNode node(cfg, tsup::sys());
     ASSERT_TRUE(node.start());
 
     std::string error;

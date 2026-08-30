@@ -1,4 +1,5 @@
 #include "tbon/net/TcpClient.hpp"
+#include <tbon/net/TcpServer.hpp>
 
 #include "tbon/util/Logger.hpp"
 
@@ -194,7 +195,8 @@ private:
     void write_hello() {
         hello_pending_ = true;
         hello_frame_.clear();
-        framing::encode(MsgType::HELLO, opts_.node_id, opts_.max_message_bytes, hello_frame_);
+        framing::encode(MsgType::HELLO, net::hello_payload(opts_.node_id, opts_.vocabulary),
+                        opts_.max_message_bytes, hello_frame_);
 
         auto self = shared_from_this();
         asio::async_write(socket_, asio::buffer(hello_frame_),

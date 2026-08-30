@@ -22,8 +22,9 @@ struct Config {
     uint16_t    parent_port      = 9000;     
     uint16_t    listen_port      = 9000;     
 
-    std::string net_iface;                 
-    long long   net_max_bps = 0;  
+    std::string net_iface;
+
+    std::string metrics_path = "config/metrics.json";
     std::chrono::milliseconds sample_interval{1000};      
 
     int         expected_children  = 0;      

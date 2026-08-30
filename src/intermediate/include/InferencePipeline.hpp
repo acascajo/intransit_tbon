@@ -1,8 +1,8 @@
 #pragma once
 #include <tbon/data/Packet.hpp>
+#include <tbon/metrics/Vocabulary.hpp>
 #include <tbon/util/Config.hpp>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -16,37 +16,33 @@ namespace tbon {
 
 namespace features {
 
-inline constexpr std::size_t kCount = 13;
-
-
-inline constexpr double kRatioEpsilon = 1e-9;
-
-const std::array<const char*, kCount>& names();
-
-std::string names_csv();
-
 
 struct Previous {
-    bool      valid         = false;
-    double    cpu_mean      = 0.0;
-    double    mem_mean      = 0.0;
-    long long window_end_ms = 0;
+    bool                valid         = false;
+    std::vector<double> values;
+    long long           window_end_ms = 0;
 };
 
-std::array<double, kCount> extract(const SummaryPacket& s, const Previous& prev);
+
+void extract(const Vocabulary& vocab, const SummaryPacket& s, const Previous& prev,
+             std::vector<double>& out);
 
 } // namespace features
 
 
 namespace model_contract {
+
+
 inline constexpr const char* kConvention  = "sklearn_decision_function_logistic_v1";
 inline constexpr const char* kScoreOutput = "scores";
 
 inline constexpr const char* kMetaConvention = "tbon_score_convention";
 inline constexpr const char* kMetaFeatures   = "tbon_feature_names";
+inline constexpr const char* kMetaVocabulary = "tbon_vocabulary";
 inline constexpr const char* kMetaScale      = "tbon_score_scale";
 inline constexpr const char* kMetaRows       = "tbon_trained_rows";
 inline constexpr const char* kMetaSklearn    = "tbon_sklearn_version";
+
 
 double score_from_decision(double decision, double scale);
 
@@ -61,7 +57,7 @@ struct InferenceResult {
 
 class InferencePipeline {
 public:
-    explicit InferencePipeline(const Config& cfg);
+    InferencePipeline(const Config& cfg, const Vocabulary& vocab);
     ~InferencePipeline();
 
     InferencePipeline(const InferencePipeline&)            = delete;
@@ -72,16 +68,19 @@ public:
     bool        is_active() const;
     std::string model_version() const;
 
+
     bool load_model(const std::string& onnx_path, std::string* error = nullptr);
     bool load_model(const std::vector<uint8_t>& onnx_bytes, std::string* error = nullptr);
     bool load_model(const std::vector<uint8_t>& onnx_bytes, const std::string& version,
                     std::string* error);
 
-    std::optional<double> score(const std::array<double, features::kCount>& vector) const;
+    std::optional<double> score(const std::vector<double>& vector) const;
 
-    static bool preprocess(SummaryPacket& summary, std::string* reason = nullptr);
 
-    std::array<double, features::kCount> build_features(const SummaryPacket& summary) const;
+    static bool preprocess(const Vocabulary& vocab, SummaryPacket& summary,
+                           std::string* reason = nullptr);
+
+    std::vector<double> build_features(const SummaryPacket& summary) const;
 
     classification::Label classify(double score) const;
 
@@ -93,26 +92,28 @@ public:
     double theta_alert()   const { return theta_alert_; }
 
 private:
-    struct Session;   
+    struct Session;   // ONNX Runtime state, defined in the .cpp
 
     std::unique_ptr<Session> build_session(const std::vector<uint8_t>& onnx_bytes,
                                            const std::string&          version,
                                            std::string*                error);
 
-    static std::optional<double> score_session(
-        Session& session, const std::array<double, features::kCount>& vector);
+    static std::optional<double> score_session(Session& session,
+                                               const std::vector<double>& vector);
 
-    std::array<double, features::kCount> features_locked(const SummaryPacket& summary) const;
-    void                                 remember_locked(const SummaryPacket& summary);
-    std::optional<double>                score_locked(
-        const std::array<double, features::kCount>& vector) const;
+    void                  features_locked(const SummaryPacket& summary,
+                                          std::vector<double>& out) const;
+    void                  remember_locked(const SummaryPacket& summary);
+    std::optional<double> score_locked(const std::vector<double>& vector) const;
 
-    double theta_warning_;
-    double theta_alert_;
+    const Vocabulary* vocab_;
+    double            theta_warning_;
+    double            theta_alert_;
 
     mutable std::mutex                        mutex_;
     std::map<std::string, features::Previous> history_;
     std::unique_ptr<Session>                  session_;
+    mutable std::vector<double>               scratch_;   
 };
 
 } // namespace tbon

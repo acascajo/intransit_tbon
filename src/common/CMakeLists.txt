@@ -1,5 +1,6 @@
 add_library(tbon_common STATIC
     src/metrics/ProcMetricsSource.cpp
+    src/metrics/Vocabulary.cpp
     src/net/Framing.cpp
     src/net/TcpServer.cpp
     src/net/TcpClient.cpp

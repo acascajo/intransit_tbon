@@ -1,4 +1,7 @@
 #include "tbon/metrics/ProcMetricsSource.hpp"
+#include <tbon/util/Logger.hpp>
+#include <fstream>
+#include <limits>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -173,14 +176,112 @@ bool proc_parse::net_counters(std::string_view proc_net_dev,
 
 // ProcMetricsSource 
 
-ProcMetricsSource::ProcMetricsSource(std::string net_iface, std::string proc_root)
+std::optional<long long> proc_parse::parse_link_speed_mbps(std::string_view text) {
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos) return std::nullopt;
+    const auto last = text.find_last_not_of(" \t\r\n");
+    text = text.substr(first, last - first + 1);
+
+    bool        negative = false;
+    std::size_t i        = 0;
+    if (text[0] == '-' || text[0] == '+') {
+        negative = text[0] == '-';
+        i = 1;
+    }
+    if (i >= text.size()) return std::nullopt;
+
+    long long value = 0;
+    for (; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c < '0' || c > '9') return std::nullopt;
+        const long long digit = c - '0';
+        if (value > (std::numeric_limits<long long>::max() - digit) / 10) return std::nullopt;
+        value = value * 10 + digit;
+    }
+    return negative ? -value : value;
+}
+
+std::optional<std::string> proc_parse::link_speed_advice(double ceiling_bytes_per_s,
+                                                         long long link_speed_mbps) {
+    constexpr long long kMaxPlausibleMbps = 10LL * 1000 * 1000;   // 10 Tbit/s
+    if (link_speed_mbps <= 0 || link_speed_mbps > kMaxPlausibleMbps) return std::nullopt;
+    if (!(ceiling_bytes_per_s > 0.0)) return std::nullopt;
+
+    // The vocabulary declares the ceiling in the units the source produces, and
+    // this source produces bytes per second; the link reports megabits.
+    const double link_bytes = static_cast<double>(link_speed_mbps) * 1000000.0 / 8.0;
+    const std::string tail  = " (" + std::to_string(static_cast<long long>(link_bytes)) +
+                              " B/s); consider that ceiling for 'net_rx' and 'net_tx'";
+
+    if (ceiling_bytes_per_s > link_bytes) {
+        return "the declared ceiling (" +
+               std::to_string(static_cast<long long>(ceiling_bytes_per_s)) +
+               " B/s) is above the link speed the interface reports" + tail;
+    }
+    if (ceiling_bytes_per_s < link_bytes / 4.0) {
+        return "the declared ceiling (" +
+               std::to_string(static_cast<long long>(ceiling_bytes_per_s)) +
+               " B/s) is far below the link speed the interface reports" + tail;
+    }
+    return std::nullopt;
+}
+
+ProcMetricsSource::ProcMetricsSource(const Vocabulary& vocab, std::string net_iface,
+                                     std::string proc_root, std::string sys_root)
     : iface_(std::move(net_iface)), clock_(&steady_clock_ms) {
+    metrics_ = vocab.size();
+
+    const auto cpu = vocab.index_of("cpu");
+    const auto mem = vocab.index_of("mem");
+    const auto rx  = vocab.index_of("net_rx");
+    const auto tx  = vocab.index_of("net_tx");
+    usable_ = cpu && mem && rx && tx;
+    if (usable_) {
+        i_cpu_ = *cpu;
+        i_mem_ = *mem;
+        i_rx_  = *rx;
+        i_tx_  = *tx;
+    } else {
+        last_error_ = "vocabulary '" + vocab.name() + "' does not declare the four metrics "
+                      "this source produces (cpu, mem, net_rx, net_tx)";
+    }
+
     while (proc_root.size() > 1 && proc_root.back() == '/') proc_root.pop_back();
 
     stat_path_    = proc_root + "/stat";
     meminfo_path_ = proc_root + "/meminfo";
     netdev_path_  = proc_root + "/net/dev";
     buf_.reserve(kChunk);
+
+    if (usable_) advise_on_link_speed(vocab, sys_root);
+}
+
+
+void ProcMetricsSource::advise_on_link_speed(const Vocabulary& vocab,
+                                             const std::string& sys_root) {
+    if (iface_.empty()) {
+        TBON_LOG_DEBUG("no single interface configured: skipping the link speed check");
+        return;
+    }
+
+    const std::string path = sys_root + "/class/net/" + iface_ + "/speed";
+    std::ifstream     in(path, std::ios::binary);
+    if (!in) {
+        TBON_LOG_DEBUG("no link speed at " << path
+                       << ": normal on virtual, container and WiFi interfaces");
+        return;
+    }
+    const std::string text{std::istreambuf_iterator<char>(in),
+                           std::istreambuf_iterator<char>()};
+
+    const auto mbps = proc_parse::parse_link_speed_mbps(text);
+    if (!mbps) {
+        TBON_LOG_DEBUG("unreadable link speed at " << path);
+        return;
+    }
+
+    const auto advice = proc_parse::link_speed_advice(vocab.metrics()[i_rx_].ceiling, *mbps);
+    if (advice) TBON_LOG_WARN(iface_ << ": " << *advice);
 }
 
 void ProcMetricsSource::set_clock(ClockFn clock) {
@@ -313,8 +414,14 @@ bool ProcMetricsSource::read_net(double& rx_bps, double& tx_bps) {
 }
 
 bool ProcMetricsSource::read(MetricSample& out) {
+    const std::string binding_error = usable_ ? std::string() : last_error_;
     last_error_.clear();
     error_is_priming_ = false;
+
+    out.prepare(metrics_);
+    out.timestamp_ms = wall_clock_ms();
+
+    if (!usable_) return fail(binding_error);
 
     double cpu = 0.0, mem = 0.0, rx = 0.0, tx = 0.0;
 
@@ -322,11 +429,10 @@ bool ProcMetricsSource::read(MetricSample& out) {
     const bool cpu_ok = read_cpu(cpu);
     const bool net_ok = read_net(rx, tx);
 
-    out.cpu_usage    = cpu;
-    out.mem_usage    = mem;
-    out.net_rx_bytes_per_s   = rx;
-    out.net_tx_bytes_per_s   = tx;
-    out.timestamp_ms = wall_clock_ms();
+    out.values[i_cpu_] = cpu;
+    out.values[i_mem_] = mem;
+    out.values[i_rx_]  = rx;
+    out.values[i_tx_]  = tx;
 
     return mem_ok && cpu_ok && net_ok;
 }

@@ -15,7 +15,8 @@ from skl2onnx import convert_sklearn
 from skl2onnx.common.data_types import FloatTensorType
 import onnxruntime as rt
 
-from eif_trainer import FEATURE_NAMES, SCORE_CONVENTION, score_from_decision, score_scale
+from eif_trainer import SCORE_CONVENTION, score_from_decision, score_scale
+from vocabulary import Vocabulary
 
 
 TARGET_OPSET = {"": 17, "ai.onnx.ml": 3}
@@ -26,6 +27,7 @@ INPUT_NAME = "float_input"
 META_CONVENTION = "tbon_score_convention"
 META_FEATURES = "tbon_feature_names"
 META_SCALE = "tbon_score_scale"
+META_VOCABULARY = "tbon_vocabulary"
 META_ROWS = "tbon_trained_rows"
 META_SKLEARN = "tbon_sklearn_version"
 
@@ -41,13 +43,14 @@ def export_to_onnx(
     feature_names: List[str],
     output_path: str,
     training_features: np.ndarray,
+    vocab: Vocabulary,
     trained_rows: int = 0,
 ) -> float:
-    if list(feature_names) != FEATURE_NAMES:
+    if list(feature_names) != vocab.feature_names():
         raise ExportError(
             "refusing to export a model fitted on a different feature list:\n"
-            f"  given    : {list(feature_names)}\n"
-            f"  contract : {FEATURE_NAMES}"
+            f"  given      : {list(feature_names)}\n"
+            f"  vocabulary : {vocab.feature_names()}"
         )
 
     X = np.asarray(training_features, dtype=np.float32)
@@ -72,20 +75,22 @@ def export_to_onnx(
         target_opset=TARGET_OPSET,
     )
 
-    _stamp(onnx_model, feature_names, scale, trained_rows)
+    _stamp(onnx_model, feature_names, scale, trained_rows, vocab)
 
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "wb") as fh:
         fh.write(onnx_model.SerializeToString())
 
-    _validate(output_path, model, n_features, X, scale)
+    _validate(output_path, model, n_features, X, scale, vocab)
     return scale
 
 
-def _stamp(onnx_model, feature_names: List[str], scale: float, trained_rows: int) -> None:
+def _stamp(onnx_model, feature_names: List[str], scale: float, trained_rows: int,
+           vocab: Vocabulary) -> None:
     stamped = {
         META_CONVENTION: SCORE_CONVENTION,
         META_FEATURES: ",".join(feature_names),
+        META_VOCABULARY: vocab.id,
         META_SCALE: repr(scale),
         META_ROWS: str(trained_rows),
         META_SKLEARN: sklearn.__version__,
@@ -102,6 +107,7 @@ def _validate(
     n_features: int,
     X: np.ndarray,
     scale: float,
+    vocab: Vocabulary,
 ) -> None:
     sess = rt.InferenceSession(path, providers=["CPUExecutionProvider"])
 
@@ -119,8 +125,10 @@ def _validate(
     metadata = sess.get_modelmeta().custom_metadata_map
     if metadata.get(META_CONVENTION) != SCORE_CONVENTION:
         raise ExportError(f"the exported graph lost its score convention: {metadata}")
-    if metadata.get(META_FEATURES) != ",".join(FEATURE_NAMES):
+    if metadata.get(META_FEATURES) != ",".join(vocab.feature_names()):
         raise ExportError(f"the exported graph lost its feature contract: {metadata}")
+    if metadata.get(META_VOCABULARY) != vocab.id:
+        raise ExportError(f"the exported graph lost its vocabulary: {metadata}")
     if float(metadata.get(META_SCALE, "0")) != scale:
         raise ExportError(f"the exported graph lost its score scale: {metadata}")
 

@@ -12,7 +12,7 @@ namespace {
 
 namespace asio = boost::asio;
 
-ClientOptions client_options(const Config& cfg) {
+ClientOptions client_options(const Config& cfg, const Vocabulary& vocab) {
     ClientOptions opts;
     opts.node_id             = cfg.node_id;
     opts.host                = cfg.parent_host;
@@ -22,34 +22,33 @@ ClientOptions client_options(const Config& cfg) {
     opts.backoff_max         = cfg.reconnect_backoff_max;
     opts.max_send_attempts   = cfg.max_send_attempts;
     opts.max_queued_messages = cfg.max_queued_messages;
+    opts.vocabulary          = vocab.id();
     return opts;
 }
 
-ServerOptions server_options(const Config& cfg) {
+ServerOptions server_options(const Config& cfg, const Vocabulary& vocab) {
     ServerOptions opts;
     opts.port                 = cfg.listen_port;
     opts.max_message_bytes    = cfg.max_message_bytes;
     opts.child_timeout        = cfg.child_timeout;
     opts.max_queued_per_child = cfg.max_queued_per_child;
+    opts.vocabulary           = vocab.id();
     return opts;
 }
 
-double clamp01(double value) {
-    if (value < 0.0) return 0.0;
-    if (value > 1.0) return 1.0;
-    return value;
-}
 
 bool all_finite(const MetricSample& s) {
-    return std::isfinite(s.cpu_usage) && std::isfinite(s.mem_usage) &&
-           std::isfinite(s.net_rx_bytes_per_s) && std::isfinite(s.net_tx_bytes_per_s);
+    for (const double v : s.values) {
+        if (!std::isfinite(v)) return false;
+    }
+    return true;
 }
 
 
-double normalise_rate(double bytes_per_second, long long max_bits_per_second) {
-    if (max_bits_per_second <= 0) return 0.0;
-    if (!std::isfinite(bytes_per_second) || bytes_per_second <= 0.0) return 0.0;
-    const double ratio = (bytes_per_second * 8.0) / static_cast<double>(max_bits_per_second);
+double normalise(double value, double ceiling) {
+    if (!(ceiling > 0.0)) return 0.0;
+    if (!std::isfinite(value) || value <= 0.0) return 0.0;
+    const double ratio = value / ceiling;
     return ratio > 1.0 ? 1.0 : ratio;
 }
 
@@ -65,77 +64,73 @@ bool worse(classification::Label a, classification::Label b) {
 
 }  // namespace
 
-SummaryPacket report::consolidate(const std::vector<SummaryPacket>& windows,
+SummaryPacket report::consolidate(const Vocabulary&                 vocab,
+                                  const std::vector<SummaryPacket>& windows,
                                   const std::string&                self_node_id) {
     SummaryPacket out;
     out.node_id        = self_node_id;
     out.classification = tbon::classification::kNormal;
     out.anomaly_score  = -1.0;
+    out.aggregation    = tbon::aggregation::kReport;
+    out.resize(vocab.size());
     if (windows.empty()) return out;
 
     out.window_start_ms = windows.front().window_start_ms;
     out.window_end_ms   = windows.front().window_end_ms;
+    out.maxima          = windows.front().maxima;
+    out.minima          = windows.front().minima;
 
-    out.cpu_max = windows.front().cpu_max; out.cpu_min = windows.front().cpu_min;
-    out.mem_max = windows.front().mem_max; out.mem_min = windows.front().mem_min;
-    out.net_rx_max = windows.front().net_rx_max; out.net_rx_min = windows.front().net_rx_min;
-    out.net_tx_max = windows.front().net_tx_max; out.net_tx_min = windows.front().net_tx_min;
-
-    double cpu_mean = 0.0, mem_mean = 0.0, rx_mean = 0.0, tx_mean = 0.0;
-    double cpu_var = 0.0, mem_var = 0.0;
-    auto   worst = classification::Label::NORMAL;
+    std::vector<double> value_sum(vocab.size(), 0.0);
+    std::vector<double> var_sum(vocab.size(), 0.0);
+    auto                worst = classification::Label::NORMAL;
 
     for (const auto& w : windows) {
-        cpu_mean += w.cpu_mean; mem_mean += w.mem_mean;
-        rx_mean  += w.net_rx_mean; tx_mean += w.net_tx_mean;
-        cpu_var  += w.cpu_var; mem_var += w.mem_var;
-
-        out.cpu_max = std::max(out.cpu_max, w.cpu_max);
-        out.cpu_min = std::min(out.cpu_min, w.cpu_min);
-        out.mem_max = std::max(out.mem_max, w.mem_max);
-        out.mem_min = std::min(out.mem_min, w.mem_min);
-        out.net_rx_max = std::max(out.net_rx_max, w.net_rx_max);
-        out.net_rx_min = std::min(out.net_rx_min, w.net_rx_min);
-        out.net_tx_max = std::max(out.net_tx_max, w.net_tx_max);
-        out.net_tx_min = std::min(out.net_tx_min, w.net_tx_min);
+        for (std::size_t i = 0; i < vocab.size(); ++i) {
+            if (i < w.values.size())    value_sum[i] += w.values[i];
+            if (i < w.variances.size()) var_sum[i]   += w.variances[i];
+            if (i < w.maxima.size())    out.maxima[i] = std::max(out.maxima[i], w.maxima[i]);
+            if (i < w.minima.size())    out.minima[i] = std::min(out.minima[i], w.minima[i]);
+        }
 
         out.window_start_ms = std::min(out.window_start_ms, w.window_start_ms);
         out.window_end_ms   = std::max(out.window_end_ms, w.window_end_ms);
         out.child_count     = std::max(out.child_count, w.child_count);
+        out.population      = std::max(out.population, w.population);
 
         const auto label = label_of(w);
         if (worse(label, worst)) worst = label;
         out.anomaly_score = std::max(out.anomaly_score, w.anomaly_score);
     }
 
+ 
     const double n = static_cast<double>(windows.size());
-    out.cpu_mean    = cpu_mean / n;
-    out.mem_mean    = mem_mean / n;
-    out.net_rx_mean = rx_mean / n;
-    out.net_tx_mean = tx_mean / n;
-    out.cpu_var     = cpu_var / n;
-    out.mem_var     = mem_var / n;
+    for (std::size_t i = 0; i < vocab.size(); ++i) {
+        out.values[i]    = value_sum[i] / n;
+        out.variances[i] = var_sum[i] / n;
+    }
 
     out.timestamp_ms   = out.window_end_ms;
     out.classification = classification::to_string(worst);
-    out.aggregation    = tbon::aggregation::kReport;
     return out;
 }
 
 
-IntermediateNode::IntermediateNode(const Config& cfg, std::unique_ptr<IMetricsSource> source)
+IntermediateNode::IntermediateNode(const Config& cfg, Vocabulary vocab,
+                                   std::unique_ptr<IMetricsSource> source)
     : cfg_(cfg),
+      vocab_(std::move(vocab)),
       source_(std::move(source)),
       window_timer_(ioc_),
       report_timer_(ioc_),
       signals_(ioc_, SIGINT, SIGTERM),
-      server_(ioc_, server_options(cfg),
+      server_(ioc_, server_options(cfg, vocab_),
               [this](const std::string& child_id, MsgType type, const std::string& payload) {
                   handle_child_message(child_id, type, payload);
               }),
-      parent_(ioc_, client_options(cfg)),
-      aggregator_(cfg),
-      pipeline_(cfg) {
+      parent_(ioc_, client_options(cfg, vocab_)),
+      aggregator_(cfg, vocab_),
+      pipeline_(cfg, vocab_) {
+    sample_.prepare(vocab_.size());
     server_.set_error_handler([](const std::string& reason) {
         TBON_LOG_DEBUG("intermediate listener: " << reason);
     });
@@ -247,7 +242,7 @@ void IntermediateNode::handle_child_message(const std::string& child_id, MsgType
     switch (type) {
         case MsgType::LEAF_SAMPLE: {
             std::string reason;
-            const auto pkt = LeafPacket::from_string(payload, &reason);
+            const auto pkt = LeafPacket::from_string(payload, vocab_, &reason);
             if (!pkt) {
                 ++rejected_;
                 TBON_LOG_WARN("discarded a malformed sample from child " << child_id
@@ -265,7 +260,7 @@ void IntermediateNode::handle_child_message(const std::string& child_id, MsgType
 
         case MsgType::SUMMARY: {
             std::string reason;
-            const auto pkt = SummaryPacket::from_string(payload, &reason);
+            const auto pkt = SummaryPacket::from_string(payload, vocab_, &reason);
             if (!pkt) {
                 ++rejected_;
                 TBON_LOG_WARN("discarded a malformed summary from child " << child_id
@@ -274,13 +269,11 @@ void IntermediateNode::handle_child_message(const std::string& child_id, MsgType
             }
             ++child_summaries_;
 
+ 
             LeafPacket folded;
             folded.node_id      = pkt->node_id;
             folded.timestamp_ms = pkt->timestamp_ms;
-            folded.cpu          = pkt->cpu_mean;
-            folded.mem          = pkt->mem_mean;
-            folded.net_rx       = pkt->net_rx_mean;
-            folded.net_tx       = pkt->net_tx_mean;
+            folded.values       = pkt->values;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 aggregator_.add(folded);
@@ -294,7 +287,7 @@ void IntermediateNode::handle_child_message(const std::string& child_id, MsgType
 
         case MsgType::ALERT: {
             std::string reason;
-            const auto pkt = SummaryPacket::from_string(payload, &reason);
+            const auto pkt = SummaryPacket::from_string(payload, vocab_, &reason);
             if (!pkt) {
                 ++rejected_;
                 TBON_LOG_WARN("discarded a malformed alert from child " << child_id
@@ -355,7 +348,7 @@ void IntermediateNode::maybe_close_early() {
 std::optional<LeafPacket> IntermediateNode::sample_local() {
     if (!source_) return std::nullopt;
 
-    MetricSample sample{};
+    MetricSample& sample = sample_;
     if (!source_->read(sample)) {
         ++local_discarded_;
         TBON_LOG_DEBUG("no local sample this window: the source is priming or unreadable");
@@ -367,13 +360,20 @@ std::optional<LeafPacket> IntermediateNode::sample_local() {
         return std::nullopt;
     }
 
+    if (sample.values.size() != vocab_.size()) {
+        ++local_discarded_;
+        TBON_LOG_WARN("discarded a local reading of " << sample.values.size()
+                      << " value(s): the vocabulary declares " << vocab_.size());
+        return std::nullopt;
+    }
+
     LeafPacket pkt;
     pkt.node_id      = cfg_.node_id;
     pkt.timestamp_ms = sample.timestamp_ms;
-    pkt.cpu          = clamp01(sample.cpu_usage);
-    pkt.mem          = clamp01(sample.mem_usage);
-    pkt.net_rx       = normalise_rate(sample.net_rx_bytes_per_s, cfg_.net_max_bps);
-    pkt.net_tx       = normalise_rate(sample.net_tx_bytes_per_s, cfg_.net_max_bps);
+    pkt.values.resize(vocab_.size());
+    for (std::size_t i = 0; i < vocab_.size(); ++i) {
+        pkt.values[i] = normalise(sample.values[i], vocab_.metrics()[i].ceiling);
+    }
     return pkt;
 }
 
@@ -468,7 +468,7 @@ std::optional<SummaryPacket> IntermediateNode::flush_report() {
         child_score_   = -1.0;
     }
 
-    SummaryPacket consolidated = report::consolidate(windows, cfg_.node_id);
+    SummaryPacket consolidated = report::consolidate(vocab_, windows, cfg_.node_id);
     if (worse(verdict, label_of(consolidated))) {
         consolidated.classification = classification::to_string(verdict);
     }
@@ -482,7 +482,7 @@ std::optional<SummaryPacket> IntermediateNode::flush_report() {
 
 void IntermediateNode::send_up(const SummaryPacket& summary, MsgType type,
                                TcpClient::Priority priority) {
-    parent_.send(type, summary.to_string(), priority);
+    parent_.send(type, summary.to_string(vocab_), priority);
 }
 
 void IntermediateNode::on_parent_connected() {

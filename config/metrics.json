@@ -1,0 +1,34 @@
+{
+  "vocabulary": "system-v1",
+
+  "metrics": [
+    {
+      "name": "cpu",
+      "ceiling": 1,
+      "variance": true,
+      "change_rate": true
+    },
+    {
+      "name": "mem",
+      "ceiling": 1,
+      "variance": true,
+      "change_rate": true
+    },
+    {
+      "name": "net_rx",
+      "ceiling": 125000000,
+      "feature_max": false,
+      "feature_min": false
+    },
+    {
+      "name": "net_tx",
+      "ceiling": 125000000,
+      "feature_max": false,
+      "feature_min": false
+    }
+  ],
+
+  "ratios": [
+    {"name": "cpu_mem_ratio", "numerator": "cpu", "denominator": "mem"}
+  ]
+}

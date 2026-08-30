@@ -34,6 +34,7 @@ constexpr const char* kMaxSendAttempts   = "max_send_attempts";
 constexpr const char* kMaxQueuedMessages = "max_queued_messages";
 constexpr const char* kChildTimeoutMs    = "child_timeout_ms";
 constexpr const char* kMaxQueuedPerChild = "max_queued_per_child";
+constexpr const char* kMetricsPath       = "metrics_path";
 constexpr const char* kModelPath         = "model_path";
 constexpr const char* kAlertLogPath      = "alert_log_path";
 constexpr const char* kAlertLogWarnBytes = "alert_log_warn_bytes";
@@ -177,21 +178,7 @@ bool req_int(const json& j, const char* key, long long lo, long long hi,
     return opt_int(j, key, lo, hi, out, error);
 }
 
-bool opt_i64(const json& j, const char* key, long long lo, long long hi,
-             long long& out, std::string* error) {
-    const json* v = find(j, key);
-    if (!v) return true;
-    return as_i64_in(*v, key, lo, hi, out, error);
-}
 
-bool req_i64(const json& j, const char* key, long long lo, long long hi,
-             long long& out, std::string* error) {
-    if (!find(j, key)) {
-        return set_err(error, "missing required field " + quoted(key) +
-                              " (it has no sensible default)");
-    }
-    return opt_i64(j, key, lo, hi, out, error);
-}
 
 bool opt_u32(const json& j, const char* key, long long lo, long long hi,
              uint32_t& out, std::string* error) {
@@ -387,6 +374,13 @@ std::optional<Config> Config::from_json(const json& j, NodeRole role, std::strin
 
     if (!req_string(j, kNodeId, c.node_id, error)) return std::nullopt;
 
+    if (find(j, kNetMaxBps)) {
+        set_err(error, "field " + quoted(kNetMaxBps) +
+                       " no longer exists: every metric declares its own ceiling "
+                       "in the metrics vocabulary");
+        return std::nullopt;
+    }
+
     if (role == NodeRole::Root) {
         if (!reject_field(j, kParentHost, "root", error)) return std::nullopt;
         if (!reject_field(j, kParentPort, "root", error)) return std::nullopt;
@@ -409,14 +403,6 @@ std::optional<Config> Config::from_json(const json& j, NodeRole role, std::strin
         }
     }
 
-
-    if (role == NodeRole::Root) {
-        if (!opt_i64(j, kNetMaxBps, 1, kMaxNetMaxBps, c.net_max_bps, error)) {
-            return std::nullopt;
-        }
-    } else if (!req_i64(j, kNetMaxBps, 1, kMaxNetMaxBps, c.net_max_bps, error)) {
-        return std::nullopt;
-    }
 
     if (!opt_string  (j, kNetIface,         c.net_iface,        error) ||
         !opt_duration(j, kSampleIntervalMs, 0, kMaxIntervalMs,
@@ -447,7 +433,8 @@ std::optional<Config> Config::from_json(const json& j, NodeRole role, std::strin
         return std::nullopt;
     }
 
-    if (!opt_string   (j, kModelPath,    c.model_path,     error) ||
+    if (!opt_string   (j, kMetricsPath,  c.metrics_path,   error) ||
+        !opt_string   (j, kModelPath,    c.model_path,     error) ||
         !opt_string   (j, kAlertLogPath, c.alert_log_path, error) ||
         !opt_size     (j, kAlertLogWarnBytes, 0, kMaxAlertWarnBytes,
                        c.alert_log_warn_bytes, error) ||

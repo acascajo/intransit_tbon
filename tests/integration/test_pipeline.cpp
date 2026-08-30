@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "support/Metrics.hpp"
+
 #include <IntermediateNode.hpp>
 #include <RootNode.hpp>
 #include <tbon/net/TcpClient.hpp>
@@ -89,10 +91,11 @@ public:
     SteadySource(double cpu, double mem) : cpu_(cpu), mem_(mem) {}
 
     bool read(MetricSample& out) override {
-        out.cpu_usage          = cpu_;
-        out.mem_usage          = mem_;
-        out.net_rx_bytes_per_s = 0.0;
-        out.net_tx_bytes_per_s = 0.0;
+        out.prepare(tsup::sys().size());
+        out.values[tsup::CPU]          = cpu_;
+        out.values[tsup::MEM]          = mem_;
+        out.values[tsup::RX] = 0.0;
+        out.values[tsup::TX] = 0.0;
         out.timestamp_ms       = kSomeTimestamp;
         return true;
     }
@@ -106,12 +109,13 @@ private:
 
 LeafPacket leaf_sample(const std::string& node_id, double cpu, double mem) {
     LeafPacket p;
+    p.values.assign(tsup::sys().size(), 0.0);
     p.node_id      = node_id;
     p.timestamp_ms = kSomeTimestamp;
-    p.cpu          = cpu;
-    p.mem          = mem;
-    p.net_rx       = 0.2;
-    p.net_tx       = 0.1;
+    p.values[tsup::CPU]          = cpu;
+    p.values[tsup::MEM]          = mem;
+    p.values[tsup::RX]       = 0.2;
+    p.values[tsup::TX]       = 0.1;
     return p;
 }
 
@@ -122,6 +126,7 @@ ClientOptions leaf_options(const std::string& node_id, uint16_t port) {
     opts.port            = port;
     opts.backoff_initial = 20ms;
     opts.backoff_max     = 80ms;
+    opts.vocabulary      = tsup::sys().id();
     return opts;
 }
 
@@ -170,7 +175,6 @@ protected:
         cfg.parent_host               = "127.0.0.1";
         cfg.parent_port               = root_port;
         cfg.listen_port               = 0;
-        cfg.net_max_bps               = kGigabit;
         cfg.expected_children         = 2;
         cfg.window_timeout            = 100ms;
         cfg.report_interval           = std::chrono::seconds{1};
@@ -194,12 +198,12 @@ protected:
 
 
 TEST_F(PipelineTest, LeafSamplesReachTheRootAsWindowRowsWhilePassive) {
-    RootNode    root(root_config());
+    RootNode root(root_config(), tsup::sys());
     std::string error;
     ASSERT_TRUE(root.start(&error)) << error;
     RunningNode root_runner(root);
 
-    IntermediateNode mid(intermediate_config(root.listen_port()),
+    IntermediateNode mid(intermediate_config(root.listen_port()), tsup::sys(),
                          std::make_unique<SteadySource>(0.5, 0.5));
     ASSERT_TRUE(mid.start(&error)) << error;
     RunningNode mid_runner(mid);
@@ -216,8 +220,8 @@ TEST_F(PipelineTest, LeafSamplesReachTheRootAsWindowRowsWhilePassive) {
 
 
     ASSERT_TRUE(wait_for([&] {
-        leaf_a.send(MsgType::LEAF_SAMPLE, leaf_sample("leaf-01", 0.2, 0.4).to_string());
-        leaf_b.send(MsgType::LEAF_SAMPLE, leaf_sample("leaf-02", 0.8, 0.6).to_string());
+        leaf_a.send(MsgType::LEAF_SAMPLE, leaf_sample("leaf-01", 0.2, 0.4).to_string(tsup::sys()));
+        leaf_b.send(MsgType::LEAF_SAMPLE, leaf_sample("leaf-02", 0.8, 0.6).to_string(tsup::sys()));
         std::this_thread::sleep_for(20ms);
         return root.stats().summaries_recorded >= 1;
     }, 8000ms)) << "no summary reached the root";
@@ -264,14 +268,14 @@ TEST_F(PipelineTest, LeafSamplesReachTheRootAsWindowRowsWhilePassive) {
 
 
 TEST_F(PipelineTest, TheWindowClosesEarlyWhenEveryActiveChildHasReported) {
-    RootNode    root(root_config());
+    RootNode root(root_config(), tsup::sys());
     std::string error;
     ASSERT_TRUE(root.start(&error)) << error;
     RunningNode root_runner(root);
 
     Config cfg = intermediate_config(root.listen_port());
     cfg.window_timeout = 30000ms;
-    IntermediateNode mid(cfg, std::make_unique<SteadySource>(0.5, 0.5));
+    IntermediateNode mid(cfg, tsup::sys(), std::make_unique<SteadySource>(0.5, 0.5));
     ASSERT_TRUE(mid.start(&error)) << error;
     RunningNode mid_runner(mid);
 
@@ -286,8 +290,8 @@ TEST_F(PipelineTest, TheWindowClosesEarlyWhenEveryActiveChildHasReported) {
 
 
     ASSERT_TRUE(wait_for([&] {
-        leaf_a.send(MsgType::LEAF_SAMPLE, leaf_sample("leaf-01", 0.2, 0.4).to_string());
-        leaf_b.send(MsgType::LEAF_SAMPLE, leaf_sample("leaf-02", 0.8, 0.6).to_string());
+        leaf_a.send(MsgType::LEAF_SAMPLE, leaf_sample("leaf-01", 0.2, 0.4).to_string(tsup::sys()));
+        leaf_b.send(MsgType::LEAF_SAMPLE, leaf_sample("leaf-02", 0.8, 0.6).to_string(tsup::sys()));
         std::this_thread::sleep_for(20ms);
         return mid.stats().windows_early >= 1;
     }, 8000ms)) << "the window sat waiting for a 30 s timeout that had not expired";
@@ -307,12 +311,12 @@ TEST_F(PipelineTest, TheModelCascadesFromTheRootThroughTheIntermediate) {
     const std::string payload(2048, '\x2a');
     write_model(payload);
 
-    RootNode    root(root_config());
+    RootNode root(root_config(), tsup::sys());
     std::string error;
     ASSERT_TRUE(root.start(&error)) << error;
     RunningNode root_runner(root);
 
-    IntermediateNode mid(intermediate_config(root.listen_port()),
+    IntermediateNode mid(intermediate_config(root.listen_port()), tsup::sys(),
                          std::make_unique<SteadySource>(0.5, 0.5));
     ASSERT_TRUE(mid.start(&error)) << error;
     RunningNode mid_runner(mid);
@@ -334,7 +338,7 @@ TEST_F(PipelineTest, TheModelCascadesFromTheRootThroughTheIntermediate) {
 
 
     ASSERT_TRUE(wait_for([&] {
-        leaf.send(MsgType::LEAF_SAMPLE, leaf_sample("leaf-01", 0.3, 0.3).to_string());
+        leaf.send(MsgType::LEAF_SAMPLE, leaf_sample("leaf-01", 0.3, 0.3).to_string(tsup::sys()));
         const auto reached = root.publish_model(model_, &error);
         std::this_thread::sleep_for(30ms);
         std::lock_guard<std::mutex> lock(mu);
@@ -362,7 +366,7 @@ TEST_F(PipelineTest, AnIntermediateAsksForTheModelWhenItConnects) {
     const std::string payload(1024, '\x5b');
     write_model(payload);
 
-    RootNode    root(root_config());
+    RootNode root(root_config(), tsup::sys());
     std::string error;
     ASSERT_TRUE(root.start(&error)) << error;
     RunningNode root_runner(root);
@@ -372,7 +376,7 @@ TEST_F(PipelineTest, AnIntermediateAsksForTheModelWhenItConnects) {
     EXPECT_TRUE(reached.has_value()) << error;
     EXPECT_EQ(reached.value_or(99u), 0u) << "no children yet, so it went nowhere";
 
-    IntermediateNode mid(intermediate_config(root.listen_port()),
+    IntermediateNode mid(intermediate_config(root.listen_port()), tsup::sys(),
                          std::make_unique<SteadySource>(0.5, 0.5));
     ASSERT_TRUE(mid.start(&error)) << error;
     RunningNode mid_runner(mid);
