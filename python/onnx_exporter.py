@@ -5,7 +5,7 @@ contract: which features it was fitted on, in which order, which sign convention
 its score follows and on which scale. The intermediate node refuses a model whose
 metadata does not match what that build produces.
 """
-from typing import List
+from typing import Dict, List, Optional
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +29,7 @@ META_FEATURES = "tbon_feature_names"
 META_SCALE = "tbon_score_scale"
 META_VOCABULARY = "tbon_vocabulary"
 META_ROWS = "tbon_trained_rows"
+META_POPULATION = "tbon_population"
 META_SKLEARN = "tbon_sklearn_version"
 
 SCORE_TOLERANCE = 1e-5
@@ -45,6 +46,7 @@ def export_to_onnx(
     training_features: np.ndarray,
     vocab: Vocabulary,
     trained_rows: int = 0,
+    population: Optional[Dict[str, int]] = None,
 ) -> float:
     if list(feature_names) != vocab.feature_names():
         raise ExportError(
@@ -75,18 +77,24 @@ def export_to_onnx(
         target_opset=TARGET_OPSET,
     )
 
-    _stamp(onnx_model, feature_names, scale, trained_rows, vocab)
+    _stamp(onnx_model, feature_names, scale, trained_rows, vocab, population)
 
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "wb") as fh:
         fh.write(onnx_model.SerializeToString())
 
-    _validate(output_path, model, n_features, X, scale, vocab)
+    _validate(output_path, model, n_features, X, scale, vocab, population)
     return scale
 
 
+def population_metadata(population: Optional[Dict[str, int]]) -> str:
+    if not population:
+        return ""
+    return "%d:%d:%d" % (population["median"], population["p05"], population["p95"])
+
+
 def _stamp(onnx_model, feature_names: List[str], scale: float, trained_rows: int,
-           vocab: Vocabulary) -> None:
+           vocab: Vocabulary, population: Optional[Dict[str, int]] = None) -> None:
     stamped = {
         META_CONVENTION: SCORE_CONVENTION,
         META_FEATURES: ",".join(feature_names),
@@ -95,6 +103,9 @@ def _stamp(onnx_model, feature_names: List[str], scale: float, trained_rows: int
         META_ROWS: str(trained_rows),
         META_SKLEARN: sklearn.__version__,
     }
+    sealed = population_metadata(population)
+    if sealed:
+        stamped[META_POPULATION] = sealed
     for key, value in stamped.items():
         entry = onnx_model.metadata_props.add()
         entry.key = key
@@ -108,6 +119,7 @@ def _validate(
     X: np.ndarray,
     scale: float,
     vocab: Vocabulary,
+    population: Optional[Dict[str, int]] = None,
 ) -> None:
     sess = rt.InferenceSession(path, providers=["CPUExecutionProvider"])
 
@@ -131,6 +143,9 @@ def _validate(
         raise ExportError(f"the exported graph lost its vocabulary: {metadata}")
     if float(metadata.get(META_SCALE, "0")) != scale:
         raise ExportError(f"the exported graph lost its score scale: {metadata}")
+    sealed = population_metadata(population)
+    if sealed and metadata.get(META_POPULATION) != sealed:
+        raise ExportError(f"the exported graph lost its training population: {metadata}")
 
     exported = np.asarray(
         sess.run([SCORE_OUTPUT], {inputs[0].name: X})[0], dtype=np.float64
@@ -158,4 +173,5 @@ def _validate(
         f"validated {path}: max |onnx - sklearn| = {drift:g} over {X.shape[0]} rows, "
         f"score scale {scale:.6g}, anomaly score in "
         f"[{anomaly.min():.4f}, {anomaly.max():.4f}]"
+        + (f", trained population {sealed}" if sealed else "")
     )

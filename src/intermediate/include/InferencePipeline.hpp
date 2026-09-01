@@ -42,9 +42,28 @@ inline constexpr const char* kMetaVocabulary = "tbon_vocabulary";
 inline constexpr const char* kMetaScale      = "tbon_score_scale";
 inline constexpr const char* kMetaRows       = "tbon_trained_rows";
 inline constexpr const char* kMetaSklearn    = "tbon_sklearn_version";
+inline constexpr const char* kMetaPopulation = "tbon_population";
 
 
 double score_from_decision(double decision, double scale);
+
+
+struct PopulationBand {
+    int median = 0;
+    int low    = 0;   // p05 of the training corpus
+    int high   = 0;   // p95 of the training corpus
+};
+
+std::optional<PopulationBand> parse_population(const std::string& text);
+
+
+int tolerated_low(const PopulationBand& band);
+
+
+
+enum class PopulationFit { Unknown, Inside, Below, Above };
+
+PopulationFit population_fit(const PopulationBand& band, int population);
 
 } // namespace model_contract
 
@@ -75,6 +94,12 @@ public:
                     std::string* error);
 
     std::optional<double> score(const std::vector<double>& vector) const;
+
+
+
+    model_contract::PopulationFit population_check(const SummaryPacket& summary) const;
+
+    std::optional<model_contract::PopulationBand> population_band() const;
 
 
     static bool preprocess(const Vocabulary& vocab, SummaryPacket& summary,

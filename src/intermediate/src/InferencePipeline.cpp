@@ -77,6 +77,9 @@ struct InferencePipeline::Session {
 #endif
     std::string version;
     double      scale = 0.0;
+
+    bool                            has_population = false;
+    model_contract::PopulationBand  population;
 };
 
 
@@ -122,6 +125,53 @@ void features::extract(const Vocabulary& vocab, const SummaryPacket& s, const Pr
 double model_contract::score_from_decision(double decision, double scale) {
     if (!(scale > 0.0) || !std::isfinite(decision)) return 0.5;
     return clamp01(1.0 / (1.0 + std::exp(decision / scale)));
+}
+
+
+std::optional<model_contract::PopulationBand>
+model_contract::parse_population(const std::string& text) {
+    if (text.empty()) return std::nullopt;
+
+    int         values[3] = {0, 0, 0};
+    std::size_t start     = 0;
+    for (int i = 0; i < 3; ++i) {
+        const std::size_t cut = text.find(':', start);
+        if ((i < 2) == (cut == std::string::npos)) return std::nullopt;
+        const std::string piece = text.substr(start, cut == std::string::npos ? cut : cut - start);
+        if (piece.empty()) return std::nullopt;
+        for (const char c : piece) {
+            if (c < '0' || c > '9') return std::nullopt;   
+        }
+        try {
+            values[i] = std::stoi(piece);
+        } catch (const std::exception&) {
+            return std::nullopt;
+        }
+        start = cut == std::string::npos ? cut : cut + 1;
+    }
+
+    PopulationBand band;
+    band.median = values[0];
+    band.low    = values[1];
+    band.high   = values[2];
+    if (band.median < 1 || band.low < 1 || band.high < 1) return std::nullopt;
+    if (band.low > band.high) return std::nullopt;
+    if (band.median < band.low || band.median > band.high) return std::nullopt;
+    return band;
+}
+
+int model_contract::tolerated_low(const PopulationBand& band) {
+    const int slack = static_cast<int>(std::lround(0.25 * static_cast<double>(band.median)));
+    const int low   = band.low - (slack > 1 ? slack : 1);
+    return low < 1 ? 1 : low;
+}
+
+model_contract::PopulationFit
+model_contract::population_fit(const PopulationBand& band, int population) {
+    if (band.median < 1 || population < 1) return PopulationFit::Unknown;
+    if (population > band.high) return PopulationFit::Above;
+    if (population < tolerated_low(band)) return PopulationFit::Below;
+    return PopulationFit::Inside;
 }
 
 
@@ -247,6 +297,19 @@ std::optional<InferenceResult> InferencePipeline::run(const SummaryPacket& summa
 std::optional<double> InferencePipeline::score(const std::vector<double>& vector) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return score_locked(vector);
+}
+
+std::optional<model_contract::PopulationBand> InferencePipeline::population_band() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!session_ || !session_->has_population) return std::nullopt;
+    return session_->population;
+}
+
+model_contract::PopulationFit
+InferencePipeline::population_check(const SummaryPacket& summary) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!session_ || !session_->has_population) return model_contract::PopulationFit::Unknown;
+    return model_contract::population_fit(session_->population, summary.population);
 }
 
 
@@ -383,6 +446,27 @@ InferencePipeline::build_session(const std::vector<uint8_t>& onnx_bytes,
         if (!(staged->scale > 0.0) || !std::isfinite(staged->scale)) {
             return set_error("the model declares score scale '" + scale +
                              "', which is not a positive number");
+        }
+
+
+        const auto declared_population = metadata_entry(metadata,
+                                                        model_contract::kMetaPopulation, allocator);
+        if (!declared_population.empty()) {
+            const auto band = model_contract::parse_population(declared_population);
+            if (!band) {
+                return set_error("the model declares training population '" +
+                                 declared_population + "', which is not median:p05:p95");
+            }
+            staged->population     = *band;
+            staged->has_population = true;
+            TBON_LOG_INFO("model " << version << " was fitted on windows of "
+                          << band->median << " node(s) (band " << band->low << "-"
+                          << band->high << "); it will not score windows wider than "
+                          << band->high << " nor narrower than "
+                          << model_contract::tolerated_low(*band));
+        } else {
+            TBON_LOG_DEBUG("model " << version << " does not declare the population it was "
+                           "fitted on: the topology guard stays off");
         }
 
         const auto rows    = metadata_entry(metadata, model_contract::kMetaRows, allocator);

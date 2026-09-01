@@ -39,6 +39,8 @@ public:
         uint64_t windows_early      = 0;   
         uint64_t windows_empty      = 0;   
         uint64_t windows_childless  = 0;   
+        uint64_t windows_narrow     = 0;   
+        uint64_t windows_wide       = 0;  
         uint64_t local_discarded    = 0;
         uint64_t alerts_forwarded   = 0;   
         uint64_t reports_sent       = 0;
@@ -119,6 +121,8 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> started_{false};
     std::atomic<bool> childless_{false};
+    std::atomic<bool> narrow_{false};
+    std::atomic<bool> wide_{false};
 
     std::atomic<uint64_t> child_samples_{0};
     std::atomic<uint64_t> child_summaries_{0};
@@ -128,6 +132,8 @@ private:
     std::atomic<uint64_t> windows_early_{0};
     std::atomic<uint64_t> windows_empty_{0};
     std::atomic<uint64_t> windows_childless_{0};
+    std::atomic<uint64_t> windows_narrow_{0};
+    std::atomic<uint64_t> windows_wide_{0};
     std::atomic<uint64_t> local_discarded_{0};
     std::atomic<uint64_t> alerts_forwarded_{0};
     std::atomic<uint64_t> reports_sent_{0};

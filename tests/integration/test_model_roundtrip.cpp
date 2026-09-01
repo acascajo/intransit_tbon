@@ -560,3 +560,183 @@ TEST_F(ModelRoundTrip, RefusesAModelOfAnotherVocabularyWithTheSameFeatureNames) 
 }
 
 } // namespace
+
+//  The topology guard, against a model that really was fitted on a corpus
+
+TEST_F(ModelRoundTrip, TheModelDeclaresThePopulationItWasFittedOn) {
+    InferencePipeline pipeline(pipeline_config(), tsup::sys());
+    std::string       error;
+    ASSERT_TRUE(pipeline.load_model(fixture("model.onnx"), &error)) << error;
+
+    const auto band = pipeline.population_band();
+    ASSERT_TRUE(band.has_value())
+        << "the exporter must seal how many nodes the training windows covered";
+    EXPECT_GE(band->low, 1);
+    EXPECT_LE(band->low, band->median);
+    EXPECT_LE(band->median, band->high);
+}
+
+TEST_F(ModelRoundTrip, DoesNotScoreAWindowWiderThanTheModelWasFittedOn) {
+    Config cfg = pipeline_config();
+
+    // No source of its own: the population of a window is then exactly the
+    // children that reported, which is what this test wants to control.
+    IntermediateNode node(cfg, tsup::sys(), nullptr);
+    std::string      error;
+    ASSERT_TRUE(node.pipeline().load_model(fixture("model.onnx"), &error)) << error;
+
+    const auto band = node.pipeline().population_band();
+    ASSERT_TRUE(band.has_value());
+
+    const int children = band->high + 2;
+    for (int i = 0; i < children; ++i) {
+        const std::string id = "leaf-" + std::to_string(i);
+        node.handle_child_message(id, MsgType::LEAF_SAMPLE,
+                                  leaf_row(id, 0.25, 0.45).to_string(tsup::sys()));
+    }
+
+    const auto window = node.close_window();
+    ASSERT_TRUE(window.has_value());
+    ASSERT_EQ(window->population, children);
+
+    // What says the window was not scored is where it went: an unscored window
+    // travels on its own, like a childless one, and never joins a report that
+    // would then carry a verdict nobody computed.
+    EXPECT_EQ(node.buffered_reports(), 0u);
+    EXPECT_EQ(node.stats().windows_wide, 1u);
+    EXPECT_EQ(node.stats().alerts_forwarded, 0u);
+    EXPECT_FALSE(node.flush_report().has_value());
+
+    // The control: the same node, a window inside the band, and it is scored and
+    // consolidated as usual.
+    for (int i = 0; i < band->median; ++i) {
+        const std::string id = "leaf-" + std::to_string(i);
+        node.handle_child_message(id, MsgType::LEAF_SAMPLE,
+                                  leaf_row(id, 0.25, 0.45).to_string(tsup::sys()));
+    }
+    ASSERT_TRUE(node.close_window().has_value());
+    ASSERT_EQ(node.buffered_reports(), 1u);
+    const auto report = node.flush_report();
+    ASSERT_TRUE(report.has_value());
+    EXPECT_GE(report->anomaly_score, 0.0);
+    EXPECT_EQ(node.stats().windows_wide, 1u) << "the second window was inside the band";
+}
+
+TEST_F(ModelRoundTrip, StillScoresAWindowNarrowerThanTheModelWasFittedOn) {
+    Config cfg = pipeline_config();
+
+    IntermediateNode node(cfg, tsup::sys(), nullptr);
+    std::string      error;
+    ASSERT_TRUE(node.pipeline().load_model(fixture("model.onnx"), &error)) << error;
+
+    const auto band = node.pipeline().population_band();
+    ASSERT_TRUE(band.has_value());
+    ASSERT_GT(model_contract::tolerated_low(*band), 1)
+        << "this fixture cannot exercise the narrow case";
+
+    node.handle_child_message("leaf-01", MsgType::LEAF_SAMPLE,
+                              leaf_row("leaf-01", 0.25, 0.45).to_string(tsup::sys()));
+
+    const auto window = node.close_window();
+    ASSERT_TRUE(window.has_value());
+    ASSERT_EQ(window->population, 1);
+    ASSERT_EQ(node.buffered_reports(), 1u);
+
+    // close_window() returns its own copy and dispatch() scores another, so the
+    // score has to be read where it lands: in the report the window was
+    // consolidated into.
+    const auto report = node.flush_report();
+    ASSERT_TRUE(report.has_value());
+    EXPECT_GE(report->anomaly_score, 0.0)
+        << "a child falling is normal and transient: losing detection then is the "
+           "worst moment to lose it";
+    EXPECT_EQ(node.stats().windows_narrow, 1u);
+    EXPECT_EQ(node.stats().windows_wide, 0u);
+}
+
+TEST_F(ModelRoundTrip, CountsEveryWindowOutsideThePopulationBand) {
+    Config cfg = pipeline_config();
+
+    IntermediateNode node(cfg, tsup::sys(), nullptr);
+    std::string      error;
+    ASSERT_TRUE(node.pipeline().load_model(fixture("model.onnx"), &error)) << error;
+
+    const auto band = node.pipeline().population_band();
+    ASSERT_TRUE(band.has_value());
+    const int children = band->high + 1;
+
+    for (int window = 0; window < 4; ++window) {
+        for (int i = 0; i < children; ++i) {
+            const std::string id = "leaf-" + std::to_string(i);
+            node.handle_child_message(id, MsgType::LEAF_SAMPLE,
+                                      leaf_row(id, 0.25, 0.45).to_string(tsup::sys()));
+        }
+        ASSERT_TRUE(node.close_window().has_value());
+    }
+
+    EXPECT_EQ(node.stats().windows_wide, 4u) << "counted every time, said once in the log";
+    EXPECT_EQ(node.stats().windows_closed, 4u);
+}
+
+TEST_F(ModelRoundTrip, ScoresAgainOnceTheTopologyIsBackInsideTheBand) {
+    Config cfg = pipeline_config();
+
+    IntermediateNode node(cfg, tsup::sys(), nullptr);
+    std::string      error;
+    ASSERT_TRUE(node.pipeline().load_model(fixture("model.onnx"), &error)) << error;
+
+    const auto band = node.pipeline().population_band();
+    ASSERT_TRUE(band.has_value());
+
+    for (int i = 0; i < band->high + 1; ++i) {
+        const std::string id = "leaf-" + std::to_string(i);
+        node.handle_child_message(id, MsgType::LEAF_SAMPLE,
+                                  leaf_row(id, 0.25, 0.45).to_string(tsup::sys()));
+    }
+    ASSERT_TRUE(node.close_window().has_value());
+    ASSERT_EQ(node.buffered_reports(), 0u) << "the wide window was not consolidated";
+
+    for (int i = 0; i < band->median; ++i) {
+        const std::string id = "leaf-" + std::to_string(i);
+        node.handle_child_message(id, MsgType::LEAF_SAMPLE,
+                                  leaf_row(id, 0.25, 0.45).to_string(tsup::sys()));
+    }
+    ASSERT_TRUE(node.close_window().has_value());
+    ASSERT_EQ(node.buffered_reports(), 1u);
+
+    const auto back = node.flush_report();
+    ASSERT_TRUE(back.has_value());
+    EXPECT_GE(back->anomaly_score, 0.0)
+        << "a deployment that grew and shrank back must not stay blind";
+    EXPECT_EQ(node.stats().windows_wide, 1u);
+}
+
+TEST_F(ModelRoundTrip, LoadsAModelFromBeforeTheGuardAndLeavesItOff) {
+    InferencePipeline pipeline(pipeline_config(), tsup::sys());
+    std::string       error;
+
+    // Nothing about what a model measures or how it scores has changed, so a
+    // model exported before the band existed is not wrong, only unguarded.
+    ASSERT_TRUE(pipeline.load_model(fixture("model_nopopulation.onnx"), &error)) << error;
+    EXPECT_TRUE(pipeline.is_active());
+    EXPECT_FALSE(pipeline.population_band().has_value());
+
+    SummaryPacket s;
+    s.resize(tsup::sys().size());
+    s.node_id     = "intermediate-01";
+    s.child_count = 40;
+    s.population  = 41;
+    EXPECT_EQ(pipeline.population_check(s), model_contract::PopulationFit::Unknown)
+        << "with no band declared there is nothing to check against";
+}
+
+TEST_F(ModelRoundTrip, RefusesAModelWhoseTrainingPopulationCannotBeRead) {
+    InferencePipeline pipeline(pipeline_config(), tsup::sys());
+    std::string       error;
+    ASSERT_TRUE(pipeline.load_model(fixture("model.onnx"), &error)) << error;
+
+    EXPECT_FALSE(pipeline.load_model(fixture("model_badpopulation.onnx"), &error));
+    EXPECT_NE(error.find("median:p05:p95"), std::string::npos) << error;
+    EXPECT_TRUE(pipeline.population_band().has_value())
+        << "the model that was already serving keeps its band";
+}

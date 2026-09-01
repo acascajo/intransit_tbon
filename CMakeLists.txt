@@ -22,6 +22,7 @@ option(TBON_BUILD_INTERMEDIATE "Build the intermediate node executable" ON)
 option(TBON_BUILD_ROOT         "Build the root node executable"         ON)
 option(TBON_BUILD_TESTS        "Build the test suite"                   ON)
 option(TBON_BUILD_EXAMPLES     "Build the example nodes"                ON)
+option(TBON_BUILD_BENCH        "Build the measurement harness"           ON)
 
 # ── Dependencies ───────────────────────────────────────────────────────────────
 find_package(Threads REQUIRED)
@@ -68,6 +69,10 @@ endif()
 
 if(TBON_BUILD_EXAMPLES)
     add_subdirectory(examples)
+endif()
+
+if(TBON_BUILD_BENCH)
+    add_subdirectory(bench)
 endif()
 
 if(TBON_BUILD_TESTS)

@@ -752,3 +752,76 @@ TEST_F(IntermediateTest, ServesACachedModelToAChildThatAsksForIt) {
     EXPECT_EQ(node.stats().rejected, 0u);
     EXPECT_EQ(node.stats().unexpected, 0u);
 }
+
+//  The topology guard: a model is calibrated for a subtree of a given size
+
+TEST(PopulationBand, ParsesWhatTheExporterSeals) {
+    const auto band = model_contract::parse_population("9:8:10");
+    ASSERT_TRUE(band.has_value());
+    EXPECT_EQ(band->median, 9);
+    EXPECT_EQ(band->low, 8);
+    EXPECT_EQ(band->high, 10);
+}
+
+TEST(PopulationBand, RejectsAnythingThatIsNotThreeCounts) {
+    EXPECT_FALSE(model_contract::parse_population("").has_value());
+    EXPECT_FALSE(model_contract::parse_population("9").has_value());
+    EXPECT_FALSE(model_contract::parse_population("9:8").has_value());
+    EXPECT_FALSE(model_contract::parse_population("9:8:10:11").has_value());
+    EXPECT_FALSE(model_contract::parse_population("9:8:").has_value());
+    EXPECT_FALSE(model_contract::parse_population("9.5:8:10").has_value());
+    EXPECT_FALSE(model_contract::parse_population("-9:8:10").has_value());
+    EXPECT_FALSE(model_contract::parse_population("nine:8:10").has_value());
+    EXPECT_FALSE(model_contract::parse_population("0:0:0").has_value())
+        << "a window is aggregated over at least one node";
+    EXPECT_FALSE(model_contract::parse_population("9:10:8").has_value())
+        << "p05 above p95 means the two were swapped somewhere";
+    EXPECT_FALSE(model_contract::parse_population("2:8:10").has_value())
+        << "a median outside its own band is not a distribution";
+}
+
+TEST(PopulationBand, ToleratesLosingChildrenButNotGainingThem) {
+    const model_contract::PopulationBand band{9, 9, 9};
+    using Fit = model_contract::PopulationFit;
+
+    EXPECT_EQ(model_contract::population_fit(band, 9), Fit::Inside);
+    EXPECT_EQ(model_contract::population_fit(band, 8), Fit::Inside) << "a child is down";
+    EXPECT_EQ(model_contract::population_fit(band, 7), Fit::Inside) << "two are down";
+    EXPECT_EQ(model_contract::population_fit(band, 6), Fit::Below);
+    EXPECT_EQ(model_contract::population_fit(band, 1), Fit::Below);
+
+    EXPECT_EQ(model_contract::population_fit(band, 10), Fit::Above)
+        << "one child more than the corpus ever held is not a transient";
+    EXPECT_EQ(model_contract::population_fit(band, 20), Fit::Above);
+}
+
+TEST(PopulationBand, TheSlackBelowIsAQuarterOfTheMedianAndNeverLessThanOne) {
+    EXPECT_EQ(model_contract::tolerated_low({9, 9, 9}), 7);
+    EXPECT_EQ(model_contract::tolerated_low({4, 3, 5}), 2);
+    EXPECT_EQ(model_contract::tolerated_low({20, 18, 22}), 13);
+
+
+    EXPECT_EQ(model_contract::tolerated_low({2, 2, 2}), 1);
+    EXPECT_EQ(model_contract::tolerated_low({1, 1, 1}), 1);
+}
+
+TEST(PopulationBand, AWindowOfNoNodesFitsNothing) {
+    using Fit = model_contract::PopulationFit;
+    EXPECT_EQ(model_contract::population_fit({9, 9, 9}, 0), Fit::Unknown);
+    EXPECT_EQ(model_contract::population_fit({0, 0, 0}, 9), Fit::Unknown);
+}
+
+TEST(PopulationBand, APipelineWithNoModelKeepsTheGuardOff) {
+    Config cfg;
+    cfg.node_id = "intermediate-01";
+    InferencePipeline pipeline(cfg, tsup::sys());
+
+    SummaryPacket s;
+    s.resize(tsup::sys().size());
+    s.node_id    = "intermediate-01";
+    s.population = 40;
+
+    EXPECT_EQ(pipeline.population_check(s), model_contract::PopulationFit::Unknown)
+        << "a passive node has no band to check against";
+    EXPECT_FALSE(pipeline.population_band().has_value());
+}

@@ -416,6 +416,37 @@ void IntermediateNode::dispatch(SummaryPacket summary) {
         TBON_LOG_INFO("a child is contributing again: windows are being scored once more");
     }
 
+
+    const auto fit = pipeline_.population_check(summary);
+    if (fit == model_contract::PopulationFit::Above) {
+        ++windows_wide_;
+        if (!wide_.exchange(true)) {
+            const auto band = pipeline_.population_band();
+            TBON_LOG_WARN("this window aggregates " << summary.population
+                          << " node(s) and the model was fitted on at most "
+                          << (band ? band->high : 0)
+                          << ": leaving it unscored, because its score would not be "
+                             "comparable. Retrain for this topology");
+        }
+        send_up(summary, MsgType::SUMMARY, TcpClient::Priority::Normal);
+        return;
+    }
+    if (fit == model_contract::PopulationFit::Below) {
+        ++windows_narrow_;
+        if (!narrow_.exchange(true)) {
+            const auto band = pipeline_.population_band();
+            TBON_LOG_WARN("this window aggregates " << summary.population
+                          << " node(s), below the " << (band ? band->low : 0)
+                          << " the model was fitted on: still scoring it, but the scores "
+                             "are less reliable until the subtree is whole again");
+        }
+    } else if (narrow_.exchange(false)) {
+        TBON_LOG_INFO("the subtree is back to the size the model was fitted on");
+    }
+    if (fit != model_contract::PopulationFit::Above && wide_.exchange(false)) {
+        TBON_LOG_INFO("windows are back within the population the model knows: scoring again");
+    }
+
     if (const auto result = pipeline_.run(summary)) {
         summary.anomaly_score  = result->score;
         summary.classification = classification::to_string(result->label);
@@ -552,6 +583,8 @@ IntermediateNode::Stats IntermediateNode::stats() const {
     out.windows_early    = windows_early_.load();
     out.windows_empty     = windows_empty_.load();
     out.windows_childless = windows_childless_.load();
+    out.windows_narrow    = windows_narrow_.load();
+    out.windows_wide      = windows_wide_.load();
     out.local_discarded  = local_discarded_.load();
     out.alerts_forwarded = alerts_forwarded_.load();
     out.reports_sent     = reports_sent_.load();

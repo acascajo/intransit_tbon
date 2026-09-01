@@ -57,6 +57,7 @@ try:
     from onnx_exporter import (
         META_CONVENTION,
         META_FEATURES,
+        META_POPULATION,
         META_SCALE,
         META_VOCABULARY,
         TARGET_OPSET,
@@ -155,6 +156,7 @@ def build(vocab: Vocabulary, tag: str, seed: int) -> None:
         training_features=X,
         vocab=vocab,
         trained_rows=trained.report.used,
+        population=trained.population,
     )
 
     decision = np.asarray(model.decision_function(X), dtype=np.float64).ravel()
@@ -190,17 +192,21 @@ X = extract_features(SYSTEM, [r for r in rows if r["kind"] == "summary"])
 scale = 0.05
 
 
-def stamp(onnx_model, convention, feature_names, vocab_id) -> None:
-    for key, value in ((META_CONVENTION, convention),
-                       (META_FEATURES, ",".join(feature_names)),
-                       (META_VOCABULARY, vocab_id),
-                       (META_SCALE, repr(scale))):
+def stamp(onnx_model, convention, feature_names, vocab_id, population=None) -> None:
+    pairs = [(META_CONVENTION, convention),
+             (META_FEATURES, ",".join(feature_names)),
+             (META_VOCABULARY, vocab_id),
+             (META_SCALE, repr(scale))]
+    if population is not None:
+        pairs.append((META_POPULATION, population))
+    for key, value in pairs:
         entry = onnx_model.metadata_props.add()
         entry.key = key
         entry.value = value
 
 
-def raw_export(target: str, columns: int, convention, feature_names, vocab_id) -> None:
+def raw_export(target: str, columns: int, convention, feature_names, vocab_id,
+               population=None) -> None:
     narrow = IsolationForest(n_estimators=10, random_state=1).fit(X[:, :columns])
     onx = convert_sklearn(
         narrow,
@@ -208,7 +214,7 @@ def raw_export(target: str, columns: int, convention, feature_names, vocab_id) -
         target_opset=TARGET_OPSET,
     )
     if convention is not None:
-        stamp(onx, convention, feature_names, vocab_id)
+        stamp(onx, convention, feature_names, vocab_id, population)
     with open(target, "wb") as fh:
         fh.write(onx.SerializeToString())
 
@@ -227,6 +233,14 @@ raw_export(path("model_badfeatures.onnx"), len(NAMES), SCORE_CONVENTION,
 raw_export(path("model_badvocabulary.onnx"), len(NAMES), SCORE_CONVENTION, NAMES, "deadbeef")
 # A model nobody stamped: not ours, so not usable.
 raw_export(path("model_nometa.onnx"), len(NAMES), None, NAMES, SYSTEM.id)
+# Everything right and no population at all: this is every model exported before
+# the topology guard existed, and it has to keep loading, with the guard off.
+raw_export(path("model_nopopulation.onnx"), len(NAMES), SCORE_CONVENTION, NAMES, SYSTEM.id)
+# Everything right except the population it says it was fitted on. The guard that
+# band arms is advisory, but a band that cannot be read is a corrupt contract and
+# not an absent one, so it is refused like any other.
+raw_export(path("model_badpopulation.onnx"), len(NAMES), SCORE_CONVENTION, NAMES,
+           SYSTEM.id, "9:banana:10")
 
 
 # ── Python-side strictness ────────────────────────────────────────────────────

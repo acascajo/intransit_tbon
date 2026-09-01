@@ -277,6 +277,20 @@ def _extract_features(vocab: Vocabulary, records: List[dict]) -> np.ndarray:
     return extract_features(vocab, records)
 
 
+def population_summary(records: List[dict]) -> Dict[str, int]:
+    sizes = sorted(int(r["population"]) for r in records)
+    if not sizes:
+        return {}
+    return {
+        "median": int(round(float(np.median(sizes)))),
+        "p05": int(round(float(np.percentile(sizes, 5)))),
+        "p95": int(round(float(np.percentile(sizes, 95)))),
+        "min": sizes[0],
+        "max": sizes[-1],
+        "n": len(sizes),
+    }
+
+
 def _warn_on_low_fanout(vocab: Vocabulary, records: List[dict]) -> None:
 
     variance_columns = [m.name + "_var" for m in vocab.metrics if m.variance]
@@ -304,6 +318,7 @@ class TrainingResult:
     features: np.ndarray
     report: CorpusReport
     vocabulary: Vocabulary
+    population: Dict[str, int] = field(default_factory=dict)
 
 
 def train_eif(
@@ -321,6 +336,7 @@ def train_eif(
         allow_shape_mismatch=allow_shape_mismatch,
     )
     _warn_on_low_fanout(vocab, records)
+    population = population_summary(records)
 
     feature_names = vocab.feature_names()
     X = extract_features(vocab, records)
@@ -339,5 +355,11 @@ def train_eif(
         f"fitted an IsolationForest on {X.shape[0]} window(s) x {X.shape[1]} features "
         f"of vocabulary '{vocab.name}' ({vocab.id}) with scikit-learn {sklearn.__version__}"
     )
+    print(
+        f"windows were aggregated over {population['median']} node(s) typically "
+        f"(p05 {population['p05']}, p95 {population['p95']}, range "
+        f"{population['min']}-{population['max']}): this model is only calibrated "
+        "for a subtree of that size"
+    )
     return TrainingResult(model=model, feature_names=feature_names, features=X,
-                          report=report, vocabulary=vocab)
+                          report=report, vocabulary=vocab, population=population)

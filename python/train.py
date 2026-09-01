@@ -49,6 +49,7 @@ def main() -> int:
             training_features=trained.features,
             vocab=vocab,
             trained_rows=trained.report.used,
+            population=trained.population,
         )
     except (CorpusError, ExportError, VocabularyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
